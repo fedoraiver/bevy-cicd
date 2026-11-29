@@ -45,7 +45,7 @@ export function createScheduleRenderer({ workerSource, timeoutMs = 15000, Worker
     worker.onmessageerror = () => { if (worker === currentWorker) fail(new Error('Invalid Schedule worker response')); };
   };
   return {
-    async render(view, { includePlugins = [], excludePlugins = [], includeNames = [], excludeNames = [], include = '', exclude = '' } = {}) {
+    async render(view, { includePlugins = [], excludePlugins = [], includeNames = [], excludeNames = [], include = '', exclude = '', systemIds } = {}) {
       if (disposed) throw new Error('Schedule renderer has been disposed');
       cancel();
       const includes = scheduleFilterTerms(include), excludes = scheduleFilterTerms(exclude);
@@ -53,10 +53,10 @@ export function createScheduleRenderer({ workerSource, timeoutMs = 15000, Worker
       const groupNames = ids => (view.schedulePluginGroups || []).filter(group => ids.has(group.id)).flatMap(group => group.systemNames);
       const exactIncludes = scheduleFilterNames([...scheduleFilterNames(includeNames), ...groupNames(pluginIncludes)]);
       const exactExcludes = scheduleFilterNames([...scheduleFilterNames(excludeNames), ...groupNames(pluginExcludes)]);
-      if (!includes.length && !excludes.length && !exactIncludes.length && !exactExcludes.length && !pluginIncludes.size && !pluginExcludes.size) return { svg: view.svg, width: view.width, height: view.height,
+      if (systemIds === undefined && !includes.length && !excludes.length && !exactIncludes.length && !exactExcludes.length && !pluginIncludes.size && !pluginExcludes.size) return { svg: view.svg, width: view.width, height: view.height,
         systemCount: view.systemCount, totalSystemCount: view.systemCount, legendKinds: scheduleLegendKinds(view.scheduleGraph), filtered: false };
       // 已选来源在当前 Schedule 没有成员时，包含应为空结果，不能退化成未筛选。
-      const filtered = filterScheduleGraph(view.scheduleGraph, { includeNames: exactIncludes, excludeNames: exactExcludes, include, exclude, includeRestricted: pluginIncludes.size > 0 });
+      const filtered = filterScheduleGraph(view.scheduleGraph, { includeNames: exactIncludes, excludeNames: exactExcludes, include, exclude, includeRestricted: pluginIncludes.size > 0, systemIds });
       const counts = { systemCount: scheduleSystemCount(filtered), totalSystemCount: scheduleSystemCount(view.scheduleGraph), legendKinds: scheduleLegendKinds(filtered) };
       if (!counts.systemCount) return { svg: null, width: 0, height: 0, ...counts, filtered: true };
       ensureWorker();

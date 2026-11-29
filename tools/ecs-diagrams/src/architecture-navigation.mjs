@@ -18,6 +18,7 @@ export function resolveArchitectureSelection(search, features, schedules = []) {
   const scheduleNode = params.get('scheduleNode')?.trim();
   const legacyAspect = ['data', 'events'].includes(params.get('tab')) ? params.get('tab') : null;
   const filters = Object.fromEntries(['scheduleInclude', 'scheduleExclude'].map(key => [key, params.get(key)?.trim()]).filter(([, value]) => value));
+  if (params.get('scheduleCustomOnly') === '1') filters.scheduleCustomOnly = true;
   for (const [key, parameter] of [['scheduleIncludeSystems', 'scheduleIncludeSystem'], ['scheduleExcludeSystems', 'scheduleExcludeSystem'], ['scheduleIncludePlugins', 'scheduleIncludePlugin'], ['scheduleExcludePlugins', 'scheduleExcludePlugin']]) {
     const names = [...new Set(params.getAll(parameter).filter(Boolean))];
     if (names.length) filters[key] = names;
@@ -35,6 +36,7 @@ export function architectureUrl(selection, href, features, schedules = []) {
   if (selection.scheduleNode) params.set('scheduleNode', selection.scheduleNode);
   if (selection.object || selection.component) params.set('object', selection.object || selection.component);
   if (selection.feature || selection.legacyFeature) params.set('feature', selection.feature || selection.legacyFeature);
+  if (selection.scheduleCustomOnly) params.set('scheduleCustomOnly', '1');
   for (const key of ['scheduleInclude', 'scheduleExclude']) if (selection[key]?.trim()) params.set(key, selection[key].trim());
   for (const [key, parameter] of [['scheduleIncludeSystems', 'scheduleIncludeSystem'], ['scheduleExcludeSystems', 'scheduleExcludeSystem'], ['scheduleIncludePlugins', 'scheduleIncludePlugin'], ['scheduleExcludePlugins', 'scheduleExcludePlugin']]) {
     for (const name of selection[key] || []) if (name) params.append(parameter, name);
@@ -45,6 +47,8 @@ export function architectureUrl(selection, href, features, schedules = []) {
     if (normalized[key]) url.searchParams.set(key, normalized[key]);
     else url.searchParams.delete(key);
   }
+  if (normalized.scheduleCustomOnly) url.searchParams.set('scheduleCustomOnly', '1');
+  else url.searchParams.delete('scheduleCustomOnly');
   for (const [key, parameter] of [['scheduleIncludeSystems', 'scheduleIncludeSystem'], ['scheduleExcludeSystems', 'scheduleExcludeSystem'], ['scheduleIncludePlugins', 'scheduleIncludePlugin'], ['scheduleExcludePlugins', 'scheduleExcludePlugin']]) {
     url.searchParams.delete(parameter);
     for (const name of normalized[key] || []) url.searchParams.append(parameter, name);

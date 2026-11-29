@@ -118,12 +118,14 @@ export function scheduleFilterNames(value = []) {
 }
 
 /** 严格筛选不加回依赖邻居、不穿透被删节点补边；集合仅保留命中系统所需的容器和 marker。 */
-export function filterScheduleGraph(model, { includeNames = [], excludeNames = [], include = '', exclude = '', includeRestricted = false } = {}) {
+export function filterScheduleGraph(model, { includeNames = [], excludeNames = [], include = '', exclude = '', includeRestricted = false, systemIds } = {}) {
   const { nodes, groups, parents, directOwners } = validateScheduleGraph(model);
   const includes = scheduleFilterTerms(include), excludes = scheduleFilterTerms(exclude);
   const exactIncludes = new Set(scheduleFilterNames(includeNames)), exactExcludes = new Set(scheduleFilterNames(excludeNames));
-  if (!includes.length && !excludes.length && !exactIncludes.size && !exactExcludes.size && !includeRestricted) return structuredClone(model);
+  const eligibleSystems = systemIds === undefined ? null : new Set(systemIds);
+  if (!eligibleSystems && !includes.length && !excludes.length && !exactIncludes.size && !exactExcludes.size && !includeRestricted) return structuredClone(model);
   const selected = new Set(model.nodes.filter(node => scheduleNodeKind(node) === 'system'
+    && (!eligibleSystems || eligibleSystems.has(node.name))
     && !exactExcludes.has(node.attributes.tooltip) && !excludes.some(term => node.attributes.tooltip.includes(term))
     && (!includes.length && !exactIncludes.size && !includeRestricted || exactIncludes.has(node.attributes.tooltip) || includes.some(term => node.attributes.tooltip.includes(term)))).map(node => node.name));
   const keptGroups = new Set();

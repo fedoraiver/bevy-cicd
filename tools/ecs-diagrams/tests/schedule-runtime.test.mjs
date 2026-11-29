@@ -97,6 +97,30 @@ test('selected Plugin groups absent from a Schedule produce zero results without
   renderer.dispose();
 });
 
+test('source filtering retains exact Schedule system identities and intersects existing filters', async t => {
+  const grouped = structuredClone(view);
+  grouped.scheduleGraph.nodes.push({ name: 'c', attributes: { tooltip: 'demo::alpha' } });
+  grouped.systemCount = 3;
+  grouped.schedulePluginGroups = [
+    { id: 'alpha', systemNames: ['demo::alpha'] },
+    { id: 'engine', systemNames: ['engine::beta'] },
+  ];
+  const { renderer, workers } = fixture();
+  t.after(() => renderer.dispose());
+
+  const empty = await renderer.render(grouped, { systemIds: [] });
+  assert.deepEqual(empty, { svg: null, width: 0, height: 0, systemCount: 0, totalSystemCount: 3, legendKinds: [], filtered: true });
+  assert.equal(workers.length, 0);
+
+  const filtered = renderer.render(grouped, { systemIds: ['c'], includePlugins: ['alpha', 'engine'] });
+  const worker = workers[0];
+  assert.deepEqual(worker.message.graph.nodes.map(node => node.name), ['c']);
+  worker.receive({ id: worker.message.id, svg });
+  assert.equal((await filtered).systemCount, 1);
+  assert.equal((await renderer.render(grouped, { systemIds: ['c'], includePlugins: ['engine'] })).systemCount, 0);
+  assert.equal((await renderer.render(grouped, { systemIds: ['c'], exclude: 'demo::' })).systemCount, 0);
+});
+
 test('submitted filtering sends only the selected graph and normalizes returned SVG', async () => {
   const { renderer, workers } = fixture();
   const pending = renderer.render(view, { include: 'demo' });

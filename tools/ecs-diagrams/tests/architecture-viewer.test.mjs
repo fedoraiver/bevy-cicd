@@ -1500,6 +1500,63 @@ test('searchable Plugin multiselects keep groups and counts and batch selection 
   filterPlugin(page,'exclude','B');await Promise.resolve();assert.deepEqual(runtime.requests[1].filters.excludePlugins,['B']);runtime.requests[1].resolve(filteredResult('batch'));await page.settle();runtime.requests[0].resolve(filteredResult('stale batch'));await Promise.resolve();await Promise.resolve();page.flush();
 });
 
+test('custom Plugin filtering follows system definition sources and restores the selection from history',async()=>{
+  const loader=controlledViews(),runtime=controlledSchedules();
+  const page=viewer('?schedule=schedule-update&scheduleIncludePlugin=A&scheduleExcludePlugin=B',{
+    ...loader,createScheduleRenderer:runtime.create,
+    edit(data){
+      interactiveSchedules(data);
+      const registryDependency={name:'bevy_render',version:'0.20.0',root:'C:/Cargo/registry/src/index.crates.io-hash/bevy_render-0.20.0'};
+      const [local,engine]=[data.registry['system-fixed'],data.registry['system-update']];
+      local.sourceEntries[1].dependency=registryDependency;
+      engine.sourceEntries[0].dependency=registryDependency;
+      const update=data.scheduleInteractions.views.find(view=>view.viewId==='schedule-update');
+      const extraSystems=[
+        ['path-plugin',{role:'definition',path:'src/plugin.rs',line:1,dependency:{name:'my-plugin',version:'1.0.0',root:'/shared/my-plugin'}}],
+        ['registry-plugin',{role:'definition',path:'src/plugin.rs',line:1,dependency:{name:'another-plugin',version:'1.0.0',kind:'registry'}}],
+        ['nested-cargo-cache',{role:'definition',path:'.cargo-home/registry/src/custom-registry/another-plugin-1.0.0/src/plugin.rs',line:1}],
+        ['unresolved-plugin',{role:'registration',path:'src/main.rs',line:1}],
+      ];
+      for(const [index,[id,source]] of extraSystems.entries()){
+        data.registry[id]={id,kind:'System',name:local.name,sourceEntries:[source]};
+        update.bindings.push({id:'binding-'+id,kind:'system',graphName:'node_System(SystemKey('+(index+3)+'v1))',objectId:id});
+      }
+      for(const entry of data.scheduleInteractions.views){
+        const view=data.views.find(view=>view.id===entry.viewId);
+        view.scheduleGraph.nodes=entry.bindings.filter(binding=>binding.kind==='system').map(binding=>({name:binding.graphName,attributes:{tooltip:local.name,label:local.name}}));
+      }
+    },
+  });
+  const checkbox=page.get('schedule-custom-only');
+  assert.ok(checkbox);assert.equal(checkbox.checked,false);
+  await advance();loader.resolve(page,0);await advance();
+  assert.equal(runtime.requests[0].filters.systemIds,undefined);
+  runtime.requests[0].resolve(filteredResult('ordinary filters'));await page.settle();
+
+  const initialHistory=page.history.length;
+  checkbox.checked=true;checkbox.dispatch('change');await advance();loader.resolve(page,1);await advance();
+  assert.equal(page.history.length,initialHistory+1);
+  assert.equal(page.location.searchParams.get('scheduleCustomOnly'),'1');
+  assert.deepEqual(runtime.requests[1].filters.includePlugins,['A']);
+  assert.deepEqual(runtime.requests[1].filters.excludePlugins,['B']);
+  assert.deepEqual(new Set(runtime.requests[1].filters.systemIds),new Set(['node_System(SystemKey(1v1))','node_System(SystemKey(3v1))']));
+  runtime.requests[1].resolve(filteredResult('custom systems'));await page.settle();
+
+  page.choose('schedule-render');await advance();loader.resolve(page,2);await advance();
+  assert.equal(checkbox.checked,true);assert.deepEqual(runtime.requests[2].filters.systemIds,[]);
+  runtime.requests[2].resolve({...filteredResult('no custom systems',0),svg:null});await page.settle();
+  assert.ok(page.canvas.querySelector('.empty-state'));
+
+  page.click(page.get('schedule-clear'));await advance();loader.resolve(page,3);await page.settle();
+  assert.equal(checkbox.checked,false);
+  for(const key of ['scheduleCustomOnly','scheduleIncludePlugin','scheduleExcludePlugin'])assert.equal(page.location.searchParams.has(key),false);
+  assert.equal(page.app.view.filtered,undefined);
+
+  page.back();await advance();loader.resolve(page,4);await advance();
+  assert.equal(checkbox.checked,true);assert.deepEqual(runtime.requests[3].filters.systemIds,[]);
+  runtime.requests[3].resolve({...filteredResult('restored empty filter',0),svg:null});await page.settle();
+});
+
 test('selections remain removable on another Schedule and side-clear immediately restores its static graph',async()=>{
   const runtime=controlledSchedules(),page=viewer('?schedule=schedule-update',{createScheduleRenderer:runtime.create});
   filterPlugin(page,'include','A');await Promise.resolve();runtime.requests[0].resolve(filteredResult('A on Update'));await page.settle();
