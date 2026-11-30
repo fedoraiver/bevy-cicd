@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { validateReviewCatalog } from './architecture-review-catalog.mjs';
 
 const provenanceKeys = ['buildId', 'sourceCommit', 'target'];
 const requiredFiles = ['index.html', 'site-manifest.json', 'pages/ecs-architecture.html', 'pages/ecs-source.html', 'data/manifest.json', 'data/runtime.json'];
@@ -52,6 +53,7 @@ function verifyMetadata(filename, text, expected, files) {
     const data = JSON.parse(text);
     verifyProvenance(data, expected, filename);
     if (filename === 'data/manifest.json' && data.schemaVersion !== 2 || filename === 'data/runtime.json' && data.schemaVersion !== 7) throw new Error('Deployed architecture schema mismatch: ' + filename);
+    if (filename === 'data/runtime.json') validateReviewCatalog(data.reviewCatalog, data.registry);
   }
 }
 

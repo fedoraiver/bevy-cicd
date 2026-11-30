@@ -24,6 +24,7 @@ header{flex:none;padding:8px 12px;display:flex;align-items:center;gap:8px;flex-w
 .canvas,.canvas *{user-select:none;-webkit-user-select:none}.canvas.dragging{cursor:grabbing}
 .diagram{position:absolute;left:0;top:0;transform-origin:0 0}.diagram svg{display:block;overflow:visible}
 .diagram [data-id],.diagram [data-schedule-id],.diagram [data-link-id],.diagram [data-schedule-link-id],.diagram [data-schedule-node]{cursor:pointer}.diagram [data-schedule-node]:focus{outline:none}.diagram [data-schedule-node]:focus-visible:not(.selected):not([data-schedule-title]){outline:2px solid #2563EB;outline-offset:4px}
+.diagram [data-review-star]{fill:#FACC15!important;stroke:#854D0E!important;stroke-width:.12!important;stroke-linejoin:round}
 .details-resizer{cursor:col-resize;touch-action:none;position:relative;outline-offset:-2px}
 .details-resizer::after{content:"";position:absolute;inset:10px 3px;border-radius:3px;background:transparent}
 .details-resizer:hover::after,.details-resizer:focus-visible::after,.workspace.resizing .details-resizer::after{background:#93C5FD}
@@ -32,6 +33,7 @@ header{flex:none;padding:8px 12px;display:flex;align-items:center;gap:8px;flex-w
 .side h2{font-size:18px;line-height:1.45;margin:8px 0 14px;font-weight:650}.side h3{font-size:12px;color:var(--ui-muted);margin:22px 0 8px;font-weight:600}
 .side h2:first-child{margin-top:0}
 .side p{margin:8px 0}.side ul{padding-left:16px;margin:6px 0}.side li{margin:6px 0}
+.review-choice{display:flex;align-items:center;width:max-content;gap:6px;font-size:12px}.review-choice input{margin:0;accent-color:var(--ui-accent)}.side .review-status{font-size:11px;color:var(--ui-muted);margin:2px 0 8px}
 .side code,.side .data-link{font:11px/1.7 Consolas,monospace;background:var(--ui-bg);padding:3px 6px;border:0;border-radius:4px;overflow-wrap:anywhere;max-width:100%;text-align:left}
 .side .data-link:hover{background:var(--ui-active);color:var(--ui-accent)}
 .badge{display:inline-block;background:var(--ui-hover);color:var(--ui-muted);font-size:10px;padding:3px 7px;border-radius:4px}

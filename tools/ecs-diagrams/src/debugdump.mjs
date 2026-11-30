@@ -14,6 +14,8 @@ export { DEBUGDUMP_MANIFEST, sha256, scheduleId, sourceFingerprint, readDebugdum
 import { DEBUGDUMP_MANIFEST, sha256, sourceFingerprint, readDebugdump } from './debugdump-input.mjs';
 const rendererVersion = '3.31.0';
 const requireCondition = (condition, message) => { if (!condition) throw new Error(message); };
+const scheduleExportInfo = ({ bevyVersion, debugdumpVersion, target, sourceFingerprint }) =>
+  ({ bevyVersion, debugdumpVersion, target, sourceFingerprint });
 
 /** 校验 SVG 并归一化根尺寸与身份，不修改 Graphviz 的节点、路径和箭头。 */
 export function normalizeScheduleSvg(text, id) {
@@ -23,7 +25,8 @@ export function normalizeScheduleSvg(text, id) {
 /** 只解析和往返核对 DOT，不编译 SVG。 */
 export async function parseDebugdump({ manifest, schedules }) {
   const viz = await instance();
-  const exportInfo = Object.fromEntries(['bevyVersion', 'debugdumpVersion', 'exportedAt', 'target', 'sourceFingerprint'].map(key => [key, manifest[key]]));
+  // 导出时间保留在审计清单，发布视图只使用可重现的来源字段。
+  const exportInfo = scheduleExportInfo(manifest);
   const views = schedules.map(entry => {
     const id = `schedule-${entry.id}`;
     const scheduleGraph = parseScheduleGraph(viz, entry.dot);
@@ -78,8 +81,9 @@ export function checkDebugdumpViews(directory, root, views) {
     seen.add(view.id);
     requireCondition(view.engine === 'graphviz' && view.aspect === 'schedule' && view.feature === null && view.application === entry.app
       && view.scheduleLabel === entry.label && view.systemCount === entry.systemCount && view.dotFilename === entry.filename && view.dot === entry.dot, `Schedule view metadata mismatch: ${view.id}`);
-    const info = Object.fromEntries(['bevyVersion', 'debugdumpVersion', 'exportedAt', 'target', 'sourceFingerprint'].map(key => [key, data.manifest[key]]));
-    requireCondition(JSON.stringify(view.exportInfo) === JSON.stringify(info), `Schedule provenance mismatch: ${view.id}`);
+    const { exportedAt, ...info } = view.exportInfo || {};
+    requireCondition(JSON.stringify(info) === JSON.stringify(scheduleExportInfo(data.manifest))
+      && (exportedAt === undefined || exportedAt === data.manifest.exportedAt), `Schedule provenance mismatch: ${view.id}`);
     requireCondition(view.filename === `ecs-${view.id}.svg` && sha256(view.svg) === entry.svgSha256, `Schedule SVG hash mismatch: ${view.id}`);
     requireCondition(view.scheduleGraphSha256 === entry.modelSha256 && sha256(JSON.stringify(view.scheduleGraph)) === entry.modelSha256
       && view.scheduleThemeSha256 === data.manifest.renderer.themeSha256, `Schedule graph model hash mismatch: ${view.id}`);

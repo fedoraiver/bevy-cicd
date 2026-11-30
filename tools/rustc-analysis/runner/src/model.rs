@@ -1,7 +1,7 @@
 //! 以编译器事实和真实注册快照装配语义图；展示代码不再解析 Rust。
 use analysis_contract::{facts::*, runtime::*};
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -276,6 +276,127 @@ fn identifier(kind: &str, value: impl serde::Serialize) -> String {
         "{kind}-{}",
         &digest(serde_json::to_vec(&value).expect("Serializable identity"))[..24]
     )
+}
+
+#[derive(Clone, Serialize)]
+struct CardReview {
+    key: String,
+    fingerprint: String,
+}
+
+fn card_review(identity: impl Serialize, evidence: impl Serialize) -> CardReview {
+    CardReview {
+        key: digest(serde_json::to_vec(&(1, identity)).expect("Serializable review identity")),
+        fingerprint: digest(
+            serde_json::to_vec(&(1, evidence)).expect("Serializable review evidence"),
+        ),
+    }
+}
+
+fn review_span<'a>(
+    hashes: &'a BTreeMap<String, String>,
+    source: &SourceEvidence,
+) -> Option<&'a str> {
+    hashes.get(&source.review_span_key()).map(String::as_str)
+}
+
+fn project_card_reviews(
+    model: &Model,
+    hashes: &BTreeMap<String, String>,
+    app_entries: BTreeSet<String>,
+    entities: &[EntityTemplate],
+) -> BTreeMap<String, CardReview> {
+    let declaration_span = |id: &str| {
+        let declaration = model.declarations.get(id)?;
+        declaration.local.then_some(())?;
+        review_span(hashes, declaration.source.as_ref()?)
+    };
+    let entity_proofs: BTreeMap<_, _> = entities
+        .iter()
+        .filter_map(|entity| {
+            let primary = review_span(hashes, entity.source.as_ref()?)?;
+            let supplemental = entity
+                .source_evidence
+                .iter()
+                .chain(
+                    entity
+                        .name_candidates
+                        .iter()
+                        .filter_map(|name| name.expression.as_ref()),
+                )
+                .filter_map(|source| review_span(hashes, source))
+                .filter(|span| *span != primary)
+                .collect::<BTreeSet<_>>();
+            Some((
+                entity.id.as_str(),
+                (entity.creator.as_str(), primary, supplemental),
+            ))
+        })
+        .collect();
+    let mut entity_counts = BTreeMap::new();
+    for proof in entity_proofs.values() {
+        *entity_counts.entry(proof).or_insert(0usize) += 1;
+    }
+    model
+        .objects
+        .iter()
+        .filter_map(|(id, object)| {
+            let kind = object["kind"].as_str()?;
+            let review = match kind {
+                "System" | "System group" | "Observer" => {
+                    let callables = object["callableIds"]
+                        .as_array()?
+                        .iter()
+                        .map(Value::as_str)
+                        .collect::<Option<BTreeSet<_>>>()?;
+                    if callables.is_empty() {
+                        return None;
+                    }
+                    let code = callables
+                        .iter()
+                        .map(|id| declaration_span(&model.callables.get(*id)?.declaration))
+                        .collect::<Option<Vec<_>>>()?;
+                    card_review((kind, callables), code)
+                }
+                "App" => {
+                    if app_entries.len() != 1 {
+                        return None;
+                    }
+                    let entry = app_entries.first()?;
+                    card_review((kind, entry), declaration_span(entry)?)
+                }
+                "Entity" => {
+                    let template = object["templateId"].as_str()?;
+                    let proof = entity_proofs.get(template)?;
+                    if entity_counts[proof] != 1 {
+                        return None;
+                    }
+                    // 模板编号可能因新增另一处创建调用而移动，使用可唯一定位的创建证据。
+                    let (_, primary, supplemental) = proof;
+                    card_review((kind, proof), (primary, supplemental))
+                }
+                "Local" => return None,
+                _ => {
+                    let type_id = if kind == "SystemSet" && object.get("systemTypeId").is_none() {
+                        let [id] = model
+                            .runtime_types
+                            .get(object["runtimeTypeId"].as_str()?)?
+                            .as_slice()
+                        else {
+                            return None;
+                        };
+                        id
+                    } else {
+                        object["typeInstanceId"].as_str()?
+                    };
+                    let definition =
+                        declaration_span(model.types.get(type_id)?.declaration.as_deref()?)?;
+                    card_review((kind, type_id), definition)
+                }
+            };
+            Some((id.clone(), review))
+        })
+        .collect()
 }
 
 fn unique(values: Vec<Value>) -> Vec<Value> {
@@ -1041,6 +1162,8 @@ pub fn build(facts: &Path, runtime: &Path, output: &Path) -> Result<()> {
     let mut calls = vec![];
     let mut gaps = vec![];
     let mut fact_sources = BTreeMap::new();
+    let mut review_spans = BTreeMap::new();
+    let mut local_reviews = BTreeMap::new();
     let mut owning = BTreeMap::new();
     let mut project_crates = BTreeSet::new();
     for unit in bundle.units {
@@ -1078,6 +1201,16 @@ pub fn build(facts: &Path, runtime: &Path, output: &Path) -> Result<()> {
                 source.path
             );
             fact_sources.insert(source.path, source.sha256);
+        }
+        for (span, hash) in unit.review_source_spans {
+            if let Some(previous) = review_spans.get(&span) {
+                ensure!(
+                    previous == &hash,
+                    "Compiler units contain conflicting review spans"
+                );
+            } else {
+                review_spans.insert(span, hash);
+            }
         }
         let project_unit = bundle.project_units.as_ref().map_or_else(
             || {
@@ -1210,6 +1343,7 @@ pub fn build(facts: &Path, runtime: &Path, output: &Path) -> Result<()> {
     let mut analysis_gaps = vec![];
     let mut schedule_groups = serde_json::Map::new();
     let mut assembly_owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut app_entries = BTreeSet::new();
     for callable in model.callables.values().cloned().collect::<Vec<_>>() {
         let Some(declaration) = model.declarations.get(&callable.declaration).cloned() else {
             continue;
@@ -1220,6 +1354,7 @@ pub fn build(facts: &Path, runtime: &Path, output: &Path) -> Result<()> {
                 .strip_prefix(declaration.crate_name.as_str())
                 == Some(assembly_entry)
         {
+            app_entries.insert(declaration.id.clone());
             assembly_owners
                 .entry(callable.id.clone())
                 .or_default()
@@ -1729,8 +1864,19 @@ pub fn build(facts: &Path, runtime: &Path, output: &Path) -> Result<()> {
             let sources = model.source(&access.source, "parameter");
             let feature = model.feature(declaration.as_ref());
             let name = format!("Local · {}", access.parameter);
+            let review = access.source.as_ref().and_then(|source| {
+                Some(card_review(
+                    ("Local", &access.owner, &access.parameter, &access.type_id),
+                    review_span(&review_spans, source)?,
+                ))
+            });
             for owner in owners {
                 let id = identifier("local", (&owner, &access.owner, &access.parameter));
+                if let Some(review) = &review {
+                    local_reviews.insert(id.clone(), review.clone());
+                } else {
+                    local_reviews.remove(&id);
+                }
                 model.objects.insert(id.clone(),json!({"id":id,"name":name,"kind":"Local","feature":feature,"sourceEntries":sources,"sourceGaps":[],"parameter":access.parameter,"callableId":access.owner,"typeInstanceId":access.type_id}));
                 model.link(
                     &owner,
@@ -1949,7 +2095,7 @@ pub fn build(facts: &Path, runtime: &Path, output: &Path) -> Result<()> {
         })
         .cloned()
         .collect();
-    for entity in entities {
+    for entity in &entities {
         let id = identifier("entity", &entity.id);
         let mut sources = model.source(&entity.source, "create");
         for evidence in &entity.source_evidence {
@@ -2090,7 +2236,7 @@ pub fn build(facts: &Path, runtime: &Path, output: &Path) -> Result<()> {
                 );
             }
         }
-        for child in entity.children {
+        for child in &entity.children {
             let child = identifier("entity", child);
             model.link(
                 &id,
@@ -2196,11 +2342,14 @@ pub fn build(facts: &Path, runtime: &Path, output: &Path) -> Result<()> {
         );
     }
     fs::create_dir_all(output_parent)?;
+    let mut review_objects = project_card_reviews(&model, &review_spans, app_entries, &entities);
+    review_objects.extend(local_reviews);
     analysis_gaps.extend(model.rejected_types.into_values());
     let result = json!({"schemaVersion":2,"compiler":bundle.compiler,"configuration":bundle.configuration,
         "runtimeDirectory":runtime_directory,"projectCrates":project_crates,"inputs":{"sourceFingerprint":runtime_data.source_fingerprint,"sourceInputs":source_inputs,"factsSha256":facts_hash,"runtimeSha256":digest(&runtime_bytes)},
         "objects":model.objects.into_values().collect::<Vec<_>>(),"relations":model.relations.into_values().collect::<Vec<_>>(),"features":model.features.into_values().collect::<Vec<_>>(),
         "sourceFiles":model.source_cache.snapshots.into_values().collect::<Vec<_>>(),"callGraph":call_graph,"scheduleInteractions":{"schemaVersion":1,"views":bindings},"schedulePluginCatalog":group_catalog.into_values().collect::<Vec<_>>(),"schedulePluginGroups":schedule_groups,
+        "reviewCatalog":{"schemaVersion":1,"objects":review_objects},
         "bindingErrors":model.fatal,"analysisGaps":aggregate_gaps(analysis_gaps)});
     fs::write(output, serde_json::to_vec_pretty(&result)?)?;
     ensure!(

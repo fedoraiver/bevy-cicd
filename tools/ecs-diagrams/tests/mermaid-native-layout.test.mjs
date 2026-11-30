@@ -24,6 +24,20 @@ const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const temporary = path.join(repository, 'tmp/native-mermaid-tests');
 const groupFor = (view, id) => visualEdgesOf(view).find(group => group.id === id || group.forwardIds?.includes(id) || group.backwardIds?.includes(id));
 
+test('independent native renders produce identical Mermaid and SVG for an unchanged SystemSet card', { skip: !chromium, timeout: 120000 }, async () => {
+  const registry = { set: { id: 'set', name: 'DemoSystems', kind: 'SystemSet', feature: 'fixture' } };
+  const graph = { centerNodeId: 'set', nodes: [{ id: 'set', role: 'internal' }], links: [] };
+  const definition = { id: 'repeat-native', aspect: 'object', objectId: 'set', centerNodeId: 'set', label: 'DemoSystems', summary: '系统集合' };
+  const browser = await puppeteer.launch({ executablePath: chromium, headless: true });
+  try {
+    const render = () => withMermaidContext(browser, context => compileNativeView(context, renderGraphView(definition, graph, registry, []), registry));
+    const first = await render(), second = await render();
+    assert.match(first.mermaid, /"handDrawnSeed": 1/);
+    assert.equal(first.mermaid, second.mermaid);
+    assert.ok(first.svg === second.svg, 'Rough.js paths must be identical across independent browser contexts');
+  } finally { await browser.close(); }
+});
+
 test('MenuFocus renders fourteen unique cards and thirteen native paths from twenty-three canonical accesses', { skip: !chromium, timeout: 120000 }, async () => {
   const { model, center, callbacks } = createMenuFocusAccessFixture();
   const registry = Object.fromEntries(model.objects.map(object => [object.id, object]));

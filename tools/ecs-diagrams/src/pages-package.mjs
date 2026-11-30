@@ -7,6 +7,7 @@ import { descriptorFields, embeddedArchitectureBootstrap, stampArchitecturePage,
 import { hashFile } from './stream-files.mjs';
 import { validateArchitectureSvg } from './architecture-asset-loader.mjs';
 import { replaceArtifactSync } from './architecture-artifact-writer.mjs';
+import { validateReviewCatalog } from './architecture-review-catalog.mjs';
 
 export const PAGES_BUDGET_BYTES = 900000000;
 const provenanceKeys = ['buildId', 'sourceCommit', 'target'];
@@ -108,6 +109,7 @@ function readPublicSite(directory) {
   const runtime = json(read(manifest.runtime));
   if (runtime.schemaVersion !== 7) throw new Error('Invalid Pages runtime');
   matchingProvenance(runtime, provenance, 'runtime');
+  validateReviewCatalog(runtime.reviewCatalog, runtime.registry);
   assert.deepEqual(Object.keys(runtime.model).sort(), ['entities', 'features'], 'Pages runtime must not contain the audit model');
   const descriptors = new Map(runtime.views.map(view => [view.id, view]));
   if (descriptors.size !== runtime.views.length || descriptors.size !== manifest.views.length) throw new Error('Pages view index mismatch');

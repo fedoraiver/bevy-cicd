@@ -72,8 +72,7 @@ export async function compileGuideSamples(browser) {
   const samples = { nodes: {}, edges: {} };
   async function sample(kind, type) {
     const id = `guide-${kind}-${type}`;
-    // Classic 的部分形状仍经 Rough.js 生成；非零种子使内嵌指南可重复构建。
-    const lines = ['---', JSON.stringify({ config: { ...mermaidConfiguration('systems'), handDrawnSeed: 1 } }), '---', 'flowchart LR'];
+    const lines = ['---', JSON.stringify({ config: mermaidConfiguration('systems') }), '---', 'flowchart LR'];
     lines.push(...mermaidStyleDefinitions(kind === 'node' ? [type] : [], kind === 'edge' ? [type] : []));
     if (kind === 'node') {
       // 占位文字只参与原生形状的尺寸计算，样例的含义由旁边的 HTML 标签表达。
