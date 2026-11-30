@@ -1,5 +1,7 @@
 //! 编译器会话之外使用的声明、类型、调用与证据；不保存 rustc 的借用或数字索引。
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 pub const FACT_SCHEMA_VERSION: u32 = 4;
 
@@ -19,6 +21,8 @@ pub struct UnitFacts {
     pub entities: Vec<EntityTemplate>,
     pub registrations: Vec<RegistrationFact>,
     pub gaps: Vec<Gap>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub review_source_spans: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -40,6 +44,20 @@ pub struct SourceEvidence {
     pub sha256: String,
     pub snippet: String,
     pub expansions: Vec<Expansion>,
+}
+
+impl SourceEvidence {
+    /// 通过文件版本和源码跨度关联完整内容哈希，保持现有证据身份。
+    pub fn review_span_key(&self) -> String {
+        let mut hash = Sha256::new();
+        hash.update(self.path.as_bytes());
+        hash.update([0]);
+        hash.update(self.sha256.as_bytes());
+        for position in [self.line, self.column, self.end_line, self.end_column] {
+            hash.update((position as u64).to_le_bytes());
+        }
+        format!("{:x}", hash.finalize())
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

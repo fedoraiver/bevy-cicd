@@ -93,6 +93,16 @@ test('source fingerprints ignore CRLF differences but include source and lock ch
   assert.notEqual(sourceFingerprint(repository), before);
 });
 
+test('re-exporting identical schedules at different times preserves publishable views', async () => {
+  const { repository, manifest, save } = fixture();
+  const first = await compileDebugdump(readDebugdump(repository, repository));
+  manifest.exportedAt += 1;
+  save();
+  const second = await compileDebugdump(readDebugdump(repository, repository));
+  assert.deepEqual(second.views, first.views);
+  assert.equal(second.manifest.exportedAt, first.manifest.exportedAt + 1);
+});
+
 test('real Graphviz renders DOT for identically named schedules in separate applications', async t => {
   const { repository } = fixture(t);
   const result = await compileDebugdump(readDebugdump(repository, repository));

@@ -4,14 +4,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { pathsForRepository, repositoryRoot, artifactRelativePath } from '../src/paths.mjs';
-import { writeExternalArchitecture, stampArchitecturePage } from '../src/architecture-artifacts.mjs';
+import { readArchitectureData, writeExternalArchitecture, stampArchitecturePage } from '../src/architecture-artifacts.mjs';
 import { packPages, checkPages, checkPagesBudget, replacePagesDirectory, PAGES_BUDGET_BYTES } from '../src/pages-package.mjs';
 import { startExternalArchitecture, renderArchitectureViewer } from '../src/architecture-viewer.mjs';
 import { writeSourceViewer } from '../src/source-viewer.mjs';
 import { testDocument } from './test-dom.mjs';
 import { hashFile } from '../src/stream-files.mjs';
 
-function fixture(t, { realPages = false } = {}) {
+const reviewEntry = { key: 'c'.repeat(64), fingerprint: 'd'.repeat(64) };
+const reviewCatalog = { schemaVersion: 1, objects: { a: reviewEntry } };
+const readJson = filename => JSON.parse(fs.readFileSync(filename, 'utf8'));
+
+function fixture(t, { realPages = false, catalog } = {}) {
   const parent = path.join(repositoryRoot, 'tmp/ecs-architecture/pages-package-tests');
   fs.mkdirSync(parent, { recursive: true });
   const workspace = fs.mkdtempSync(path.join(parent, 'case-')), paths = pathsForRepository(workspace);
@@ -27,6 +31,7 @@ function fixture(t, { realPages = false } = {}) {
       nodes: [{ id: 'a' }], links: [], visualEdgeGroups: [], sections: [], width: 10, height: 10 },
     { id: 'schedule-main', aspect: 'schedule', engine: 'graphviz', application: 'main', label: 'Update', filename: 'ecs-schedule-main.svg',
       dotFilename: 'ecs-schedule-main.dot', svg: '<svg xmlns="http://www.w3.org/2000/svg" id="schedule-main" viewBox="0 0 10 10"/>', dot: 'digraph G { a; }', nodes: [], links: [], sections: [], width: 10, height: 10 }] };
+  if (catalog !== undefined) data.model.reviewCatalog = catalog;
   for (const view of data.views) {
     put(artifactRelativePath(view), view.svg);
     if (view.mermaid) put(artifactRelativePath(view, 'mermaid'), view.mermaid);
@@ -72,6 +77,49 @@ test('Pages package contains the complete static resource closure and excludes t
   for (const filename of ['pages/ecs-source.html', 'mermaid/ecs-object-a.mmd', 'dot/ecs-schedule-main.dot', 'runtime/object-relations.mjs', 'licenses/SCHEDULE-RUNTIME-LICENSES.txt']) {
     assert.deepEqual(fs.readFileSync(path.join(packed.directory, filename)), fs.readFileSync(path.join(f.paths.generatedDirectory, filename)));
   }
+});
+
+test('Pages publishes the deterministic compiler review catalog in its hashed runtime', t => {
+  const builds = [fixture(t, { catalog: reviewCatalog }), fixture(t, { catalog: reviewCatalog })];
+  const [first, second] = builds.map(({ workspace }) => packPages({ workspace }));
+  const runtimePath = path.join(first.directory, 'data/runtime.json');
+  const runtime = readJson(runtimePath);
+  assert.deepEqual(runtime.reviewCatalog, reviewCatalog);
+  assert.deepEqual(readJson(path.join(first.directory, 'site-manifest.json')).files.find(file => file.path === 'data/runtime.json'),
+    { path: 'data/runtime.json', ...hashFile(runtimePath) });
+  for (const relative of ['data/runtime.json', 'site-manifest.json']) {
+    assert.deepEqual(fs.readFileSync(path.join(first.directory, relative)), fs.readFileSync(path.join(second.directory, relative)));
+  }
+  assert.deepEqual(checkPages({ workspace: builds[0].workspace }), first);
+});
+
+test('Pages rejects malformed, unbound or conflicting review entries despite matching transport hashes', t => {
+  for (const [catalog, error] of [
+    [{ schemaVersion: 1, objects: [] }, /Invalid architecture review catalog/],
+    [{ schemaVersion: 1, objects: { a: { ...reviewEntry, fingerprint: 'D'.repeat(64) } } }, /Invalid architecture review entry/],
+    [{ schemaVersion: 1, objects: { missing: reviewEntry } }, /Unknown architecture review object/],
+    [{ schemaVersion: 1, objects: { a: reviewEntry, b: { ...reviewEntry, fingerprint: 'e'.repeat(64) } } }, /Conflicting architecture review fingerprint/],
+  ]) {
+    const f = fixture(t), directory = f.paths.generatedDirectory;
+    const manifest = readJson(path.join(directory, 'data/manifest.json')), runtime = readJson(path.join(directory, 'data/runtime.json'));
+    runtime.registry.b = { name: 'B', kind: 'System' };
+    runtime.reviewCatalog = catalog;
+    rewriteTransport(f, directory, manifest, runtime);
+    assert.throws(() => packPages({ workspace: f.workspace }), error);
+  }
+});
+
+test('the full build audit rejects a review catalog that differs from its compiler model', t => {
+  const f = fixture(t, { catalog: reviewCatalog }), directory = f.paths.generatedDirectory;
+  assert.deepEqual(readArchitectureData(f.workspace).reviewCatalog, reviewCatalog);
+  const manifestPath = path.join(directory, 'data/manifest.json');
+  const manifest = readJson(manifestPath), runtime = readJson(path.join(directory, 'data/runtime.json'));
+  runtime.reviewCatalog.objects.a.fingerprint = 'e'.repeat(64);
+  rewriteTransport(f, directory, manifest, runtime);
+  const auditPath = path.join(directory, 'data/audit-manifest.json'), audit = readJson(auditPath);
+  audit.manifest = { ...audit.manifest, ...hashFile(manifestPath) };
+  fs.writeFileSync(auditPath, JSON.stringify(audit));
+  assert.throws(() => readArchitectureData(f.workspace), /Architecture review catalog projection mismatch/);
 });
 
 test('Pages entry preserves deep-link query and fragment under a repository subpath', t => {

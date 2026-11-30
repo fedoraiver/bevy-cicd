@@ -6,6 +6,7 @@ import { pathsForRepository, artifactRelativePath } from './paths.mjs';
 import { viewerModel, compilerCallGraphFile } from './rustc-model.mjs';
 import { hashFile } from './stream-files.mjs';
 import { projectInfrastructureFeatures } from './architecture-infrastructure.mjs';
+import { validateReviewCatalog } from './architecture-review-catalog.mjs';
 
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 const encoded = value => JSON.stringify(value);
@@ -53,6 +54,7 @@ export function obsoleteExternalReferences(previous, current) {
 export function writeExternalArchitecture({ paths, data, writeArtifact, copyArtifact, compilerModelDirectory, objectRelationRuntime,
   sourceCommit = 'unknown', target = 'unknown', sourcePage, licenses = [] }) {
   assert.deepEqual(data.infrastructureFeatures, projectInfrastructureFeatures(data.registry), 'Architecture infrastructure menu projection mismatch');
+  const reviewCatalog = validateReviewCatalog(data.model.reviewCatalog, data.registry);
   const put = (filename, text) => {
     writeArtifact(filename, text);
     return { path: filename, sha256: sha256(text), bytes: Buffer.byteLength(text) };
@@ -107,7 +109,7 @@ export function writeExternalArchitecture({ paths, data, writeArtifact, copyArti
     descriptor.resources = Object.fromEntries(['data', 'svg', 'mermaid'].filter(kind => entry[kind]).map(kind => [kind, { url: urlFor(entry[kind]), sha256: entry[kind].sha256, bytes: entry[kind].bytes }]));
     descriptors.push(descriptor);
   }
-  const runtime = put('data/runtime.json', encoded({ ...data, schemaVersion: 7, ...provenance,
+  const runtime = put('data/runtime.json', encoded({ ...data, schemaVersion: 7, ...provenance, reviewCatalog,
     ...(relationRuntime ? { objectRelationRuntime: { url: urlFor(relationRuntime), sha256: relationRuntime.sha256, bytes: relationRuntime.bytes } } : {}),
     model: { features: data.model.features, entities: data.model.objects ? viewerModel(data.model).entities : data.model.entities }, views: descriptors, guideSamples: guideUrls(guides) }));
   const pages = sourcePage === undefined ? {} : { source: put('pages/ecs-source.html', stampArchitecturePage(sourcePage, provenance)) };
@@ -161,6 +163,8 @@ export function readArchitectureData(repository) {
   assert.deepEqual(referenceFromUrl(bootstrap.runtimeUrl, bootstrap.runtimeSha256), { path: manifest.runtime.path, sha256: manifest.runtime.sha256 });
   const runtime = JSON.parse(read(manifest.runtime)), model = JSON.parse(read(audit.model));
   for (const key of ['buildId', 'sourceCommit', 'target']) if (runtime[key] !== bootstrap[key]) throw new Error('Architecture runtime provenance mismatch: ' + key);
+  validateReviewCatalog(runtime.reviewCatalog, runtime.registry);
+  assert.deepEqual(runtime.reviewCatalog, model.reviewCatalog, 'Architecture review catalog projection mismatch');
   if (manifest.objectRelationRuntime) {
     const reference = manifest.objectRelationRuntime;
     assert.deepEqual(runtime.objectRelationRuntime, { url: urlFor(reference), sha256: reference.sha256, bytes: reference.bytes }, 'Architecture object relation runtime mismatch');

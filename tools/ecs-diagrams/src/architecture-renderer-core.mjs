@@ -187,7 +187,8 @@ function distinguishNodeLabels(nodes, registry) {
 }
 
 export function mermaidConfiguration(aspect) {
-  return { theme: 'base', look: 'classic', layout: 'dagre', maxTextSize: 200000, htmlLabels: false, fontFamily: ARCHITECTURE_TEXT_STYLE.fontFamily,
+  // Classic 的部分形状仍经 Rough.js 生成；固定种子确保重复渲染一致。
+  return { theme: 'base', look: 'classic', handDrawnSeed: 1, layout: 'dagre', maxTextSize: 200000, htmlLabels: false, fontFamily: ARCHITECTURE_TEXT_STYLE.fontFamily,
     themeVariables: { primaryTextColor: ARCHITECTURE_TEXT_STYLE.color, lineColor: '#64748B', clusterBkg: '#F8FAFC', clusterBorder: '#DDE4ED', edgeLabelBackground: '#FFFFFF', fontSize: ARCHITECTURE_TEXT_STYLE.fontSize + 'px' },
     flowchart: { htmlLabels: false, nodeSpacing: 32, rankSpacing: aspect === 'data' ? 8 : 56, padding: 16, wrappingWidth: 280, minNodeWidth: 180, useMaxWidth: false, curve: 'linear' },
   };

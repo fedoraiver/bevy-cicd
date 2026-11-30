@@ -6,6 +6,7 @@ on:
       - '.github/workflows/*pages.yml'
       - '.github/workflows/architecture-build.yml'
       - 'scripts/verify_pages.sh'
+      - 'tools/ecs-diagrams/src/architecture-review-catalog.mjs'
       - 'tools/ecs-diagrams/src/maintenance-deployment.mjs'
       - 'tools/ecs-diagrams/tests/maintenance-deployment.test.mjs'
   push:
@@ -14,6 +15,7 @@ on:
       - '.github/workflows/*pages.yml'
       - '.github/workflows/architecture-build.yml'
       - 'scripts/verify_pages.sh'
+      - 'tools/ecs-diagrams/src/architecture-review-catalog.mjs'
       - 'tools/ecs-diagrams/src/maintenance-deployment.mjs'
       - 'tools/ecs-diagrams/tests/maintenance-deployment.test.mjs'
   workflow_dispatch:

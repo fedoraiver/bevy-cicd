@@ -597,7 +597,7 @@ impl<'tcx> Collector<'tcx> {
                 }
             })
             .collect();
-        Some(SourceEvidence {
+        let source = SourceEvidence {
             path,
             line: start.line,
             column: start.col_display + 1,
@@ -607,7 +607,19 @@ impl<'tcx> Collector<'tcx> {
             sha256,
             snippet: map.span_to_snippet(site).unwrap_or_default(),
             expansions,
-        })
+        };
+        // 预览随后会被截断。宏调用点也不能证明生成的定义或参数全文。
+        if matches!(role, "definition" | "parameter" | "create" | "assembly")
+            && (!matches!(role, "definition" | "parameter") || span == site)
+            && !source.sha256.is_empty()
+            && !source.snippet.trim().is_empty()
+        {
+            self.facts
+                .review_source_spans
+                .entry(source.review_span_key())
+                .or_insert_with(|| digest(source.snippet.replace("\r\n", "\n")));
+        }
+        Some(source)
     }
 
     fn declaration(&mut self, id: DefId) -> String {

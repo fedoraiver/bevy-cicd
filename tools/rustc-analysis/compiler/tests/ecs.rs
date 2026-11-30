@@ -1459,21 +1459,27 @@ fn body_and_macro_edits_update_source_hashes_with_identical_published_preview() 
     ];
     let marker = "编译器源码证据".repeat(160);
     let mut versions = vec![];
-    for (value, blank_lines) in [(1, 0), (2, 0), (1, 3)] {
-        fs::write(&source, format!("#![allow(dead_code)]\npub mod component {{pub trait Component {{}}}}\n{}fn stable_body() {{let _text = {marker:?}; let _changed_body_value = {value};}}\n", "\n".repeat(blank_lines))).unwrap();
+    for (value, unrelated, newline) in
+        [(1, "", "\n"), (2, "", "\n"), (1, "struct Other;\n", "\r\n")]
+    {
+        let fixture = format!(
+            "#![allow(dead_code)]\npub mod component {{pub trait Component {{}}}}\n{unrelated}fn stable_body() {{\nlet _text = {marker:?};\nlet _changed_body_value = {value};\n}}\n"
+        );
+        fs::write(&source, fixture.replace('\n', newline)).unwrap();
         let mut extractor = Extractor { facts: None };
         rustc_driver::compiler_entrypoint(&arguments, &mut extractor);
         let facts = extractor.facts.unwrap();
-        versions.push(
-            facts
-                .declarations
-                .into_iter()
-                .find(|declaration| declaration.full_name == "bevy_ecs::stable_body")
-                .unwrap(),
-        );
+        let declaration = facts
+            .declarations
+            .into_iter()
+            .find(|declaration| declaration.full_name == "bevy_ecs::stable_body")
+            .unwrap();
+        let span = declaration.source.as_ref().unwrap();
+        let review_hash = facts.review_source_spans[&span.review_span_key()].clone();
+        versions.push((declaration, review_hash));
     }
-    let before = &versions[0];
-    let after = &versions[1];
+    let (before, before_review) = &versions[0];
+    let (after, after_review) = &versions[1];
     assert_eq!(before.id, after.id);
     let old_source = before.source.as_ref().unwrap();
     let new_source = after.source.as_ref().unwrap();
@@ -1483,24 +1489,37 @@ fn body_and_macro_edits_update_source_hashes_with_identical_published_preview() 
     );
     assert_eq!(old_source.snippet, new_source.snippet);
     assert_ne!(old_source.sha256, new_source.sha256);
-    let moved = &versions[2];
+    assert_ne!(
+        before_review, after_review,
+        "The changed tail must invalidate the review"
+    );
+    let (moved, moved_review) = &versions[2];
     assert_eq!(before.id, moved.id);
     assert_ne!(old_source.line, moved.source.as_ref().unwrap().line);
     assert_ne!(old_source.sha256, moved.source.as_ref().unwrap().sha256);
+    assert_eq!(
+        before_review, moved_review,
+        "Unrelated code and line endings preserve the review"
+    );
     let mut expansions = vec![];
     for value in [1, 2] {
         fs::write(&source, format!("#![allow(dead_code)]\npub mod component {{pub trait Component {{}}}}\nmacro_rules! behavior {{()=>{{fn stable_body() {{let _changed_body_value = {value};}}}}}}\nbehavior!();\n")).unwrap();
         let mut extractor = Extractor { facts: None };
         rustc_driver::compiler_entrypoint(&arguments, &mut extractor);
-        expansions.push(
-            extractor
-                .facts
-                .unwrap()
-                .declarations
-                .into_iter()
-                .find(|declaration| declaration.full_name == "bevy_ecs::stable_body")
-                .unwrap(),
+        let facts = extractor.facts.unwrap();
+        let declaration = facts
+            .declarations
+            .into_iter()
+            .find(|declaration| declaration.full_name == "bevy_ecs::stable_body")
+            .unwrap();
+        let span = declaration.source.as_ref().unwrap();
+        assert!(
+            !facts
+                .review_source_spans
+                .contains_key(&span.review_span_key()),
+            "A generated function's macro call is not its full code"
         );
+        expansions.push(declaration);
     }
     assert_ne!(
         expansions[0].source.as_ref().unwrap().sha256,

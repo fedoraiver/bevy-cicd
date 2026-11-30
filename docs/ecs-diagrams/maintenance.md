@@ -38,6 +38,8 @@ node tools/ecs-diagrams/maintain.mjs check-pages
 
 启用 `verify-ecs-site` 的 Pages 发布使用同轮构建上传的站点清单校验已上线的提交、页面和代表性资源。HTTP 核对记录保存在 `ecs-deployment-<run>-<attempt>` 产物的 `verification.json`。
 
+审阅索引随 `data/runtime.json` 一起打包和发布，由同一站点清单校验。索引由编译器确认的定义身份和源码指纹生成。卡片的勾选状态由浏览器保存，生成和发布流程只处理指纹索引。调度导出时间保留在审计清单中，发布视图使用可重现的来源字段。
+
 ## 完整审计与 Pages 静态包
 
 `tmp/ecs-architecture/generated/` 保存完整审计输出，不纳入 Git，也不使用 Git LFS。完整清单核验 schema `2` 模型、全部调用图 NDJSON、冻结源码、对象身份、关系证据及真实 Schedule；缺少调用图、哈希或准确边数不符均失败。完整审计文件是排查证据，不由网页重复下载。

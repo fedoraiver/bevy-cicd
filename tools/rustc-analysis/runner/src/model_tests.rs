@@ -632,6 +632,111 @@ impl Fixture {
 }
 
 #[test]
+fn review_catalog_shares_callable_reviews_and_retains_independent_source_reviews() {
+    let fixture = Fixture::new();
+    let mut facts = fixture.read("facts.json");
+    let mut unit: UnitFacts = serde_json::from_value(facts["units"][0].clone()).unwrap();
+    let definition = unit.declarations[0].source.clone().unwrap();
+    let marker = SourceEvidence {
+        line: 2,
+        end_line: 2,
+        ..definition.clone()
+    };
+    unit.declarations[1].source = Some(marker.clone());
+    unit.review_source_spans
+        .insert(definition.review_span_key(), digest("system definition"));
+    unit.review_source_spans
+        .insert(marker.review_span_key(), digest("marker definition"));
+    unit.registrations = [definition.clone(), marker.clone()]
+        .into_iter()
+        .map(|source| RegistrationFact {
+            owner: "test-entry".into(),
+            kind: "add_observer".into(),
+            target: Some("callable".into()),
+            source: Some(source),
+            ..Default::default()
+        })
+        .collect();
+    unit.entities.push(EntityTemplate {
+        id: "first-template".into(),
+        creator: "callable".into(),
+        source: Some(marker.clone()),
+        ..Default::default()
+    });
+    for (slot, source) in [
+        ("params.0", Some(marker.clone())),
+        ("params.1", Some(marker)),
+        ("unsupported", None),
+    ] {
+        unit.accesses.push(AccessFact {
+            storage: "Local".into(),
+            parameter: slot.into(),
+            source,
+            ..unit.accesses[0].clone()
+        });
+    }
+
+    let build_catalog = |unit: &UnitFacts, facts: &mut Value| {
+        facts["units"][0] = json!(unit);
+        fixture.write("facts.json", &facts);
+        fixture.build().unwrap();
+        let model = fixture.read("model.json");
+        assert_eq!(model["reviewCatalog"]["schemaVersion"], 1);
+        assert!(model["reviewCatalog"]["objects"].get("app-main").is_none());
+        let mut cards = BTreeMap::<_, Vec<_>>::new();
+        for object in model["objects"].as_array().unwrap() {
+            let kind = object["kind"].as_str().unwrap();
+            let id = object["id"].as_str().unwrap();
+            if let Some(review) = model["reviewCatalog"]["objects"].get(id) {
+                cards
+                    .entry(kind.to_owned())
+                    .or_default()
+                    .push(review.clone());
+            }
+        }
+        cards
+    };
+
+    let before = build_catalog(&unit, &mut facts);
+    assert_eq!(before["System"].len(), 2);
+    assert_eq!(before["System"][0], before["System"][1]);
+    assert_eq!(before["Observer"].len(), 2);
+    assert_eq!(before["Observer"][0], before["Observer"][1]);
+    assert_ne!(before["System"][0]["key"], before["Observer"][0]["key"]);
+    let registration_count = before["System"].len() + before["Observer"].len();
+    assert_eq!(before["Local"].len(), 2 * registration_count);
+    let local_keys = before["Local"]
+        .iter()
+        .map(|review| review["key"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(local_keys.len(), 2);
+
+    unit.review_source_spans.insert(
+        definition.review_span_key(),
+        digest("changed system definition"),
+    );
+    unit.entities[0].id = "shifted-template".into();
+    let after = build_catalog(&unit, &mut facts);
+    assert_eq!(before["System"][0]["key"], after["System"][0]["key"]);
+    assert_ne!(
+        before["System"][0]["fingerprint"],
+        after["System"][0]["fingerprint"]
+    );
+    assert_ne!(
+        before["Observer"][0]["fingerprint"],
+        after["Observer"][0]["fingerprint"]
+    );
+    assert_eq!(before["Component"], after["Component"]);
+    assert_eq!(before["Local"], after["Local"]);
+    assert_eq!(before["Entity"], after["Entity"]);
+
+    let mut duplicate = unit.entities[0].clone();
+    duplicate.id = "ambiguous-template".into();
+    unit.entities.push(duplicate);
+    assert!(!build_catalog(&unit, &mut facts).contains_key("Entity"));
+}
+
+#[test]
 fn call_graph_sidecar_preserves_recursive_call_proofs_and_deduplicates_unit_copies() {
     let fixture = Fixture::new();
     let mut facts = fixture.read("facts.json");

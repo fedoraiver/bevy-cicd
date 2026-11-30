@@ -1,5 +1,6 @@
 // 使用独立语义样本执行正式查看器，不依赖尚未刷新的生成产物。
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import vm from 'node:vm';
 import { createArchitectureViewer, renderArchitectureViewer, startExternalArchitecture } from '../src/architecture-viewer.mjs';
@@ -64,7 +65,7 @@ function fixture() {
   return{model:{features,entities:[{id:'item',components:[{id:'item.Shared'},{id:'item.Other'}]},{id:'character',components:[{id:'character.Shared'}]}]},registry,views,objects,schedulePluginCatalog,objectAliases:{'old-component-type':['item.Shared','character.Shared'],'old-function':['system-fixed','system-update']},features,infrastructureFeatures:projectInfrastructureFeatures(registry),scheduleLegendLabels:SCHEDULE_LEGEND_LABELS,guideSamples:{schedule:scheduleSamples,nodes:Object.fromEntries(Object.keys(NODE_STYLES).map(type=>[type,'<svg data-sample="'+type+'"></svg>'])),edges:Object.fromEntries(Object.keys(EDGE_STYLES).map(type=>[type,'<svg data-sample="'+type+'"></svg>']))},styles:{nodes:NODE_STYLES,edges:EDGE_STYLES,selection:SELECTION_STYLE,externalReference:EXTERNAL_REFERENCE_STYLE}};
 }
 
-function viewer(query='?object=item.Shared',{historyUnavailable=false,width=1440,edit=()=>{},createFlow,createScheduleRenderer,loadView,pinView,createObjectRelationRenderer}={}) {
+function viewer(query='?object=item.Shared',{historyUnavailable=false,width=1440,edit=()=>{},createFlow,createScheduleRenderer,loadView,pinView,createObjectRelationRenderer,reviewStore}={}) {
   const data=fixture();edit(data);
   const html=renderArchitectureViewer({...data,features:data.features});
   const fullViews=data.views;
@@ -74,7 +75,7 @@ function viewer(query='?object=item.Shared',{historyUnavailable=false,width=1440
   const window={innerWidth:width,innerHeight:900,addEventListener(name,listener){events.set(name,listener)}};
   const canvas=document.getElementById('canvas');canvas.clientWidth=950;canvas.clientHeight=600;
   const refreshed=[];
-  const app=createArchitectureViewer({data,document,location,history,window,requestAnimationFrame:callback=>frames.push(callback),sourceEditor:{refreshLinks:scope=>refreshed.push(scope),withWorkspace:href=>href},navigation:createArchitectureNavigation(data.features,data.views.filter(view=>view.aspect==='schedule')),createSplitter:createArchitectureSplitter,createInteraction:createArchitectureInteraction,createGestures:createArchitectureGestures,createObjectSearch:createArchitectureSearch,createFlow,createScheduleRenderer,loadView,pinView,createObjectRelationRenderer});
+  const app=createArchitectureViewer({data,document,location,history,window,requestAnimationFrame:callback=>frames.push(callback),sourceEditor:{refreshLinks:scope=>refreshed.push(scope),withWorkspace:href=>href},navigation:createArchitectureNavigation(data.features,data.views.filter(view=>view.aspect==='schedule')),createSplitter:createArchitectureSplitter,createInteraction:createArchitectureInteraction,createGestures:createArchitectureGestures,createObjectSearch:createArchitectureSearch,createFlow,createScheduleRenderer,loadView,pinView,createObjectRelationRenderer,reviewStore});
   function flush(){while(frames.length)frames.splice(0).forEach(callback=>callback())}flush();
   function click(element){assert.ok(element,'control exists');element.click();flush()}
   return{data,fullViews,app,document,location,history,historyWrites,canvas,window,emit:(name,event)=>events.get(name)?.(event),refreshed,get:id=>document.getElementById(id),click,flush,choose(id){const select=document.getElementById('view-select');select.value=id;select.dispatch('change');flush()},async settle(){await app.ready;flush()},activate(id,key='Enter'){const node=document.getElementById('diagram').querySelector('[data-id="'+id+'"]');assert.ok(node,'visible node '+id);node.dispatch('keydown',{key});flush()},back(){assert.ok(index>0);location.href=entries[--index].href;events.get('popstate')();flush()},forward(){assert.ok(index+1<entries.length);location.href=entries[++index].href;events.get('popstate')();flush()}};
@@ -247,6 +248,40 @@ test('external bootstrap embeds only its index and file URLs explain the local s
   assert.equal(app,null);assert.equal(requests,0);assert.ok(document.getElementById('schedule-status').textContent.includes('本地 HTTP 预览'));
 });
 
+test('external startup opens review storage only after verifying the artifact and catalog', async () => {
+  const location = new URL('https://example.github.io/demo/pages/ecs-architecture.html');
+  const data = fixture(), id = 'system-fixed';
+  const provenance = { buildId: 'build', sourceCommit: 'commit', target: 'target' };
+  const manifest = JSON.stringify({ schemaVersion: 2, ...provenance });
+  const sha256 = value => createHash('sha256').update(value).digest('hex');
+  const goodEntry = { key: 'a'.repeat(64), fingerprint: 'b'.repeat(64) };
+  let storageReads = 0;
+  const storage = { length: 0 };
+  const window = { get localStorage() { storageReads++; return storage; } };
+
+  async function start(entry, validHash = true) {
+    const runtime = JSON.stringify({ ...data, ...provenance, schemaVersion: 7, reviewCatalog: { schemaVersion: 1, objects: { [id]: entry } } });
+    const bootstrap = { ...provenance, schemaVersion: 7, runtimeUrl: '../data/runtime.json', runtimeSha256: sha256(validHash ? runtime : 'corrupt'), manifestUrl: '../data/manifest.json', manifestSha256: sha256(manifest) };
+    const document = testDocument(renderArchitectureViewer({ ...data, externalBootstrap: bootstrap }));
+    const requests = [];
+    const app = await startExternalArchitecture({ bootstrap, location, document, window, createNavigation: createArchitectureNavigation,
+      createViewer: ({ reviewStore }) => ({ reviewStore, ready: Promise.resolve() }), fetch: async url => {
+        requests.push(new URL(url).pathname);
+        return new Response(url.endsWith('runtime.json') ? runtime : manifest);
+      } });
+    assert.deepEqual(requests, ['/demo/data/runtime.json', '/demo/data/manifest.json']);
+    return app;
+  }
+
+  assert.equal(await start(goodEntry, false), null);
+  assert.equal(await start({ ...goodEntry, fingerprint: 'invalid' }), null);
+  assert.equal(storageReads, 0);
+  const { reviewStore } = await start(goodEntry);
+  assert.equal(storageReads, 1);
+  assert.equal(reviewStore.available, true);
+  assert.equal(reviewStore.has(id), true);
+});
+
 function assertFitted(page) {
   const match=/translate\(([-\d.e+]+)px,\s*([-\d.e+]+)px\) scale\(([-\d.e+]+)\)/.exec(page.get('diagram').style.transform);
   assert.ok(match,'finite viewport transform');
@@ -299,6 +334,95 @@ function assertScheduleHighlight(page,id,kind='system'){
   assert.equal(part.style.getPropertyValue('fill'),selectedFillColor(style.stroke));assert.ok(Number.parseFloat(part.style.getPropertyValue('stroke-width'))>style.width);assert.match(part.style.getPropertyValue('filter'),/url\(#/);
   if(kind==='set'){const mask=scheduleElement(page,id,'schedule-cluster-title').querySelector('polygon');assert.equal(mask.style.getPropertyValue('fill'),part.style.getPropertyValue('fill'));assert.equal(mask.style.getPropertyPriority('fill'),'important')}
 }
+
+function reviewFixture() {
+  const ids = new Map([['system-fixed', 'shared'], ['system-update', 'shared'], ['set-shared', 'set']]);
+  const reviewed = new Set();
+  return {
+    available: true,
+    failWrites: false,
+    has: id => ids.has(id),
+    isReviewed: id => reviewed.has(ids.get(id)),
+    setReviewed(id, checked) {
+      if (this.failWrites) throw new Error('blocked');
+      if (checked) reviewed.add(ids.get(id));
+      else reviewed.delete(ids.get(id));
+    },
+  };
+}
+
+test('review checkbox adds one accessible star to native and object cards and keeps it after filtering', async () => {
+  const reviewStore = reviewFixture(), runtime = controlledSchedules();
+  const page = viewer('?schedule=schedule-update', { edit: interactiveSchedules, createScheduleRenderer: runtime.create, reviewStore });
+  const checkbox = () => page.get('details').querySelector('[data-review-object]');
+  const stars = () => page.get('diagram').querySelectorAll('[data-review-star]');
+  const toggle = checked => { const control = checkbox(); control.checked = checked; control.dispatch('change'); };
+  assert.equal(checkbox(), null);
+  assert.equal(stars().length, 0);
+
+  leftClick(page, 'fixed-card');
+  const control = checkbox(), card = scheduleElement(page, 'fixed-card');
+  card.querySelector('path').bbox = { x: -10, y: -30, width: 120, height: 32 };
+  control.focus();
+  assert.equal(control.closest('label').textContent, '已审阅');
+  toggle(true);
+  assert.equal(page.document.activeElement, control);
+  assert.equal(checkbox().checked, true);
+  assert.equal(stars().length, 2);
+  const star = card.querySelector('[data-review-star]');
+  assert.equal(star.getAttribute('transform'), 'translate(101 -21) scale(7)');
+  assert.equal(star.getAttribute('aria-hidden'), 'true');
+  assert.equal(star.getAttribute('pointer-events'), 'none');
+  assert.equal(card.getAttribute('aria-description'), '已审阅');
+  leftClick(page, 'update-card');
+  leftClick(page, 'fixed-card');
+  assert.equal(star.style.getPropertyValue('filter'), '');
+  assertScheduleHighlight(page, 'fixed-card');
+
+  filterPlugin(page, 'include', 'A');
+  await Promise.resolve();
+  runtime.requests[0].resolve(scheduleSubset(page, ['fixed-card']));
+  await page.settle();
+  assert.equal(stars().length, 1);
+  assert.equal(checkbox().checked, true);
+  assert.doesNotMatch(page.app.view.svg, /data-review-star/);
+
+  page.app.openObject('system-update');
+  page.flush();
+  assert.equal(checkbox().checked, true);
+  assert.equal(page.get('diagram').querySelector('[data-id="system-update"]').querySelectorAll('[data-review-star]').length, 1);
+  toggle(false);
+  assert.equal(stars().length, 0);
+  page.back();
+  assert.equal(checkbox().checked, false);
+  assert.equal(stars().length, 0);
+});
+
+test('nested set review stars exclude title layers, and failed saves restore the checkbox', () => {
+  const reviewStore = reviewFixture(), page = viewer('?schedule=schedule-update', { edit: interactiveSchedules, reviewStore });
+  const checkbox = () => page.get('details').querySelector('[data-review-object]');
+  leftClick(page, 'missing-card');
+  assert.equal(checkbox().disabled, true);
+  assert.match(page.get('review-status').textContent, /缺少可校验的源码/);
+
+  leftClick(page, 'outer-set', 'cluster');
+  const outer = scheduleElement(page, 'outer-set', 'cluster'), inner = scheduleElement(page, 'inner-set', 'cluster');
+  outer.querySelector('path').bbox = { x: 3, y: 5, width: 300, height: 150 };
+  inner.querySelector('path').bbox = { x: 100, y: 50, width: 900, height: 80 };
+  checkbox().checked = true;
+  checkbox().dispatch('change');
+  assert.equal(page.get('diagram').querySelectorAll('[data-review-star]').length, 2);
+  const star = outer.children.find(child => child.dataset.reviewStar !== undefined);
+  assert.equal(star.getAttribute('transform'), 'translate(294 14) scale(7)');
+  assert.equal(scheduleElement(page, 'outer-set', 'schedule-cluster-title').querySelector('[data-review-star]'), null);
+
+  reviewStore.failWrites = true;
+  checkbox().checked = false;
+  checkbox().dispatch('change');
+  assert.equal(checkbox().checked, true);
+  assert.equal(page.get('diagram').querySelectorAll('[data-review-star]').length, 2);
+  assert.match(page.get('review-status').textContent, /保存审阅状态失败/);
+});
 
 test('Schedule left-click binds exact cards, nested sets, title layers and context without changing native SVGs',()=>{
   const page=viewer('?schedule=schedule-update&workspace=E:/work&keep=1#anchor',{edit:interactiveSchedules}),original=page.app.view.svg,count=page.history.length;

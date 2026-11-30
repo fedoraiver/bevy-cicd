@@ -8,7 +8,9 @@ import { repositoryRoot } from '../src/paths.mjs';
 import { verifyDeployedPages } from '../src/maintenance-deployment.mjs';
 
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
-async function deploymentFixture(t, respond) {
+const reviewEntry = { key: 'c'.repeat(64), fingerprint: 'd'.repeat(64) };
+
+async function deploymentFixture(t, respond, runtime = {}) {
   const parent = path.join(repositoryRoot, 'tmp/ecs-architecture/deployment-tests');
   fs.mkdirSync(parent, { recursive: true });
   const workspace = fs.mkdtempSync(path.join(parent, 'case-'));
@@ -16,7 +18,7 @@ async function deploymentFixture(t, respond) {
   const meta = Object.entries(provenance).map(([key, value]) => `<meta name="architecture-${key}" content="${value}">`).join('');
   const files = new Map([
     ['data/manifest.json', JSON.stringify({ schemaVersion: 2, ...provenance })],
-    ['data/runtime.json', JSON.stringify({ schemaVersion: 7, ...provenance })],
+    ['data/runtime.json', JSON.stringify({ schemaVersion: 7, ...provenance, ...runtime })],
     ['data/views/first.json', JSON.stringify({ id: 'first', ...provenance })],
     ['svg/schedule/first.svg', '<svg>Schedule</svg>'], ['svg/object/first.svg', '<svg>Object</svg>'], ['svg/legend/first.svg', '<svg>Legend</svg>'],
     ['runtime/relations.mjs', 'export const fixture=true;'], ['dot/first.dot', 'digraph {}'], ['mermaid/first.mmd', 'flowchart LR'],
@@ -52,6 +54,26 @@ test('deployed HTTP verification checks exact artifact provenance and each key r
   assert.ok(f.requests.every(request => request.query === f.provenance.buildId + '-1'));
   const evidence = JSON.parse(fs.readFileSync(result.evidencePath, 'utf8'));
   assert.deepEqual(evidence.expected, f.provenance); assert.equal(evidence.status, 'passed');
+});
+
+test('deployed HTTP verification accepts a shared review key with consistent fingerprints', async t => {
+  const f = await deploymentFixture(t, undefined, {
+    registry: { a: {}, b: {} }, reviewCatalog: { schemaVersion: 1, objects: { a: reviewEntry, b: reviewEntry } },
+  });
+  const result = await verifyDeployedPages({ ...f, expectedCommit: f.provenance.sourceCommit });
+  assert.equal(result.status, 'passed');
+  const evidence = JSON.parse(fs.readFileSync(result.evidencePath, 'utf8'));
+  const runtime = evidence.attempts[0].resources.find(resource => resource.path === 'data/runtime.json');
+  assert.equal(runtime.sha256, sha256(f.files.get('data/runtime.json')));
+});
+
+test('deployed HTTP verification rejects an unbound review object despite a matching proof hash', async t => {
+  const f = await deploymentFixture(t, undefined, {
+    registry: { a: {} }, reviewCatalog: { schemaVersion: 1, objects: { missing: reviewEntry } },
+  });
+  await assert.rejects(verifyDeployedPages({ ...f, maxAttempts: 1 }), /verification failed/);
+  const evidence = JSON.parse(fs.readFileSync(path.join(f.workspace, 'tmp/ecs-architecture/deployment/verification.json'), 'utf8'));
+  assert.match(evidence.attempts[0].error, /Unknown architecture review object: missing/);
 });
 
 test('CDN retries fetch only failed and outstanding resources rather than downloading verified sources again', async t => {

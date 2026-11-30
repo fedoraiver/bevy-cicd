@@ -13,11 +13,13 @@ import { architectureSearchAssets } from './architecture-search.mjs';
 import { NODE_STYLES, EDGE_STYLES, SELECTION_STYLE, EXTERNAL_REFERENCE_STYLE } from './architecture-style.mjs';
 import { SCHEDULE_LEGEND_LABELS } from './schedule-legend.mjs';
 import { assetLoaderAssets, readArchitectureResource, createArchitectureAssetLoader } from './architecture-asset-loader.mjs';
+import { validateReviewCatalog } from './architecture-review-catalog.mjs';
+import { createArchitectureReviewStore } from './architecture-review.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-export function createArchitectureViewer({ data: DATA, document, location, history, window, requestAnimationFrame, sourceEditor, navigation, createSplitter, createInteraction, createGestures, createObjectSearch, createFlow, createScheduleRenderer, loadView, pinView, createObjectRelationRenderer, loadObjectRelationRuntime }) {
+export function createArchitectureViewer({ data: DATA, document, location, history, window, requestAnimationFrame, sourceEditor, navigation, createSplitter, createInteraction, createGestures, createObjectSearch, createFlow, createScheduleRenderer, loadView, pinView, createObjectRelationRenderer, loadObjectRelationRuntime, reviewStore }) {
   const canvas=document.getElementById('canvas'),diagram=document.getElementById('diagram'),details=document.getElementById('details');
   const results=document.getElementById('object-results'),picker=document.getElementById('view-select'),workspace=document.getElementById('workspace');
   const customFilter=document.getElementById('schedule-custom-only');
@@ -63,7 +65,7 @@ export function createArchitectureViewer({ data: DATA, document, location, histo
   const scheduleBinding=(id,viewId=view?.id)=>scheduleBindings.get(viewId)?.get(id);
   function scheduleOutlineParts(element){
     const parts=[];
-    function visit(parent){for(const child of parent.children){if(['node','cluster','edge','schedule-cluster-title','label'].some(name=>child.classList.contains(name)))continue;const tag=child.tagName.toLowerCase();if(['path','polygon','ellipse','rect','circle','polyline','line'].includes(tag))parts.push(child);else if(tag==='g'||tag==='a')visit(child)}}
+    function visit(parent){for(const child of parent.children){if(child.dataset.reviewStar!==undefined||['node','cluster','edge','schedule-cluster-title','label'].some(name=>child.classList.contains(name)))continue;const tag=child.tagName.toLowerCase();if(['path','polygon','ellipse','rect','circle','polyline','line'].includes(tag))parts.push(child);else if(tag==='g'||tag==='a')visit(child)}}
     visit(element);return parts;
   }
   function scheduleTitleFillParts(elements,binding){
@@ -142,6 +144,19 @@ export function createArchitectureViewer({ data: DATA, document, location, histo
     details.innerHTML='<div class="guide" lang="en" aria-label="Legend">'+(nodes.length?'<h3>Nodes</h3>'+nodes.join('')+external:'')+(edges.length?'<h3>Edges</h3>'+edges.join(''):'')+'</div>';details.scrollTop=0;
   }
   function guideSample(value){if(!value)return '';return value.trim().startsWith('<svg')?value:'<img src="'+safe(value)+'" alt="" loading="lazy" decoding="async">'}
+  function refreshReviewDetail(error = '') {
+    const checkbox = details.querySelector('[data-review-object]');
+    if (!checkbox) return;
+    const id = checkbox.dataset.reviewObject, supported = reviewStore.has(id);
+    checkbox.checked = reviewStore.isReviewed(id);
+    checkbox.disabled = !supported || !reviewStore.available;
+    let message = error;
+    if (!supported) message = '此卡片缺少可校验的源码。';
+    else if (!reviewStore.available) message = '此浏览器无法保存审阅状态。';
+    const status = details.querySelector('#review-status');
+    status.textContent = message;
+    status.hidden = !message;
+  }
   function showDetail(id){
     id=canonical(id);if(!DATA.registry[id]){guide();return}const record=DATA.registry[id];
     const identity=record.typeIdentity,packageName=identity?.package&&identity.package.name+' '+identity.package.version;
@@ -149,7 +164,9 @@ export function createArchitectureViewer({ data: DATA, document, location, histo
     const node=view.nodes.find(candidate=>candidate.id===visibleNode(id));
     const members=(node?.sourceNodeIds||[id]).map(member=>DATA.registry[member]).filter(Boolean);
     const sources=members.flatMap(member=>member.sourceEntries||[]);
-    details.innerHTML='<h2>'+safe(record.name||id)+'</h2><p>'+safe([record.kind,packageName||record.feature].filter(Boolean).join(' · '))+'</p>'+(objectView(id)&&view.objectId!==id?'<button data-object="'+safe(id)+'">打开对象关系图 ↗</button>':'')+list('局部存储',local)+sourcesList(sources);
+    const review=reviewStore?'<label class="review-choice"><input type="checkbox" data-review-object="'+safe(id)+'" aria-describedby="review-status">已审阅</label><p id="review-status" class="review-status" hidden></p>':'';
+    details.innerHTML='<h2>'+safe(record.name||id)+'</h2><p>'+safe([record.kind,packageName||record.feature].filter(Boolean).join(' · '))+'</p>'+review+(objectView(id)&&view.objectId!==id?'<button data-object="'+safe(id)+'">打开对象关系图 ↗</button>':'')+list('局部存储',local)+sourcesList(sources);
+    refreshReviewDetail();
     sourceEditor.refreshLinks(details);details.scrollTop=0;
   }
   function releaseDiagramFocus(){const active=document.activeElement;if(active?.closest('#diagram')||active?.id==='clear-selection')canvas.focus({preventScroll:true})}
@@ -298,6 +315,56 @@ export function createArchitectureViewer({ data: DATA, document, location, histo
     }
     for(const element of titles){const binding=byGraphName.get('set|'+element.dataset.clusterName),owner=binding&&scheduleElements.get(binding.id)?.[0];if(!owner||!owner.getAttribute('id')||element.dataset.clusterId!==owner.getAttribute('id'))continue;element.setAttribute('data-schedule-node',binding.id);element.setAttribute('data-schedule-title',binding.id);element.setAttribute('aria-hidden','true');scheduleElements.get(binding.id).push(element)}
   }
+  function reviewOutlineBounds(element) {
+    const instance = element.dataset.instance || element.dataset.id;
+    const parts = renderedObject
+      ? [...element.querySelectorAll('[data-shape-part]')].filter(part => part.dataset.shapePart === instance && part.closest('[data-id]') === element)
+      : scheduleOutlineParts(element);
+    const inverse = element.getCTM?.()?.inverse();
+    const points = parts.flatMap(part => {
+      const { x, y, width, height } = part.getBBox(), matrix = part.getCTM?.();
+      const corners = [[x, y], [x + width, y], [x, y + height], [x + width, y + height]];
+      if (!inverse || !matrix) return corners;
+      const local = inverse.multiply(matrix);
+      return corners.map(([px, py]) => [local.a * px + local.c * py + local.e, local.b * px + local.d * py + local.f]);
+    });
+    if (!points.length) return null;
+    const xs = points.map(([x]) => x), ys = points.map(([, y]) => y);
+    const right = Math.max(...xs), top = Math.min(...ys);
+    return { right, top, width: right - Math.min(...xs), height: Math.max(...ys) - top };
+  }
+  function paintReviewStar(element, id) {
+    const marker = [...element.children].find(child => child.dataset.reviewStar !== undefined);
+    if (!reviewStore.isReviewed(canonical(id))) {
+      if (marker) {
+        marker.remove();
+        element.removeAttribute('aria-description');
+      }
+      return;
+    }
+    if (marker) return;
+    const box = reviewOutlineBounds(element);
+    if (!box) return;
+    const radius = Math.min(7, box.width / 8, box.height / 4);
+    if (!(radius > 0)) return;
+    const star = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    star.setAttribute('data-review-star', '');
+    star.setAttribute('aria-hidden', 'true');
+    star.setAttribute('focusable', 'false');
+    star.setAttribute('pointer-events', 'none');
+    star.setAttribute('d', 'M0,-1 .29,-.31 .95,-.31 .47,.11 .59,.81 0,.47 -.59,.81 -.47,.11 -.95,-.31 -.29,-.31 Z');
+    star.setAttribute('transform', `translate(${box.right - radius - 2} ${box.top + radius + 2}) scale(${radius})`);
+    element.appendChild(star);
+    element.setAttribute('aria-description', '已审阅');
+  }
+  function refreshReviewStars() {
+    if (!reviewStore) return;
+    if (renderedObject) {
+      for (const element of diagram.querySelectorAll('[data-id]')) paintReviewStar(element, element.dataset.id);
+    } else {
+      for (const [id, [element]] of scheduleElements) paintReviewStar(element, scheduleBinding(id).objectId);
+    }
+  }
   function renderDiagram() {
     const focused=document.activeElement?.closest('[data-schedule-node]')?.dataset.scheduleNode;
     gestures.reset();
@@ -308,6 +375,7 @@ export function createArchitectureViewer({ data: DATA, document, location, histo
     renderedObject=view.aspect==='object';
     if(renderedObject)bindEdgeTargets();
     else bindScheduleObjects();
+    refreshReviewStars();
     flow?.refresh();
     if(focused)(scheduleElements.get(focused)?.[0]||canvas).focus({preventScroll:true});
     canvas.querySelector('.empty-state')?.remove();
@@ -564,9 +632,28 @@ export function createArchitectureViewer({ data: DATA, document, location, histo
   document.addEventListener('focusin',event=>{if(!event.target.closest('.schedule-multiselect')&&!event.target.closest('#schedule-clear'))closeFilterMenu()});
   customFilter.addEventListener('change',()=>{filterState.customOnly=customFilter.checked;changeFilters()});
   document.getElementById('schedule-clear').onclick=()=>{filterState={includePlugins:[],excludePlugins:[],includeNames:[],excludeNames:[],include:'',exclude:'',customOnly:false};changeFilters()};
+  if (reviewStore) {
+    details.addEventListener('change', event => {
+      const checkbox = event.target;
+      if (!checkbox.matches('[data-review-object]') || checkbox.disabled) return;
+      try {
+        reviewStore.setReviewed(checkbox.dataset.reviewObject, checkbox.checked);
+      } catch {
+        refreshReviewDetail('保存审阅状态失败，请重试。');
+        return;
+      }
+      refreshReviewDetail();
+      refreshReviewStars();
+    });
+    window.addEventListener('storage', event => {
+      if (!reviewStore.onStorage(event)) return;
+      refreshReviewDetail();
+      refreshReviewStars();
+    });
+  }
   // BFCache 会复用本页实例；中止活动任务，不永久销毁后续筛选所需的 renderer。
   window.addEventListener('pagehide',()=>{pageSuspended=true;renderRequest++;loadAbort?.abort();scheduleRenderer?.cancel?.();relationRenderer?.cancel?.();flow?.clear();canvas.setAttribute('aria-busy','false');status('')});
-  window.addEventListener('pageshow',event=>{if(!pageSuspended||!event?.persisted)return;pageSuspended=false;flow?.refresh();if(relationPending){renderSelection(true);return}if(loadView&&(viewLoading||view?.id!==desiredViewId||view?.aspect==='schedule'&&displayedScheduleKey!==scheduleKey()))renderSelection(true,null,view?.id===desiredViewId);else if(view?.aspect==='schedule'&&displayedScheduleKey!==scheduleKey())renderSchedule(scheduleViews.find(candidate=>candidate.id===selection.schedule),null,++renderRequest,true)});
+  window.addEventListener('pageshow',event=>{if(!pageSuspended||!event?.persisted)return;pageSuspended=false;if(reviewStore?.refresh()){refreshReviewDetail();refreshReviewStars()}flow?.refresh();if(relationPending){renderSelection(true);return}if(loadView&&(viewLoading||view?.id!==desiredViewId||view?.aspect==='schedule'&&displayedScheduleKey!==scheduleKey()))renderSelection(true,null,view?.id===desiredViewId);else if(view?.aspect==='schedule'&&displayedScheduleKey!==scheduleKey())renderSchedule(scheduleViews.find(candidate=>candidate.id===selection.schedule),null,++renderRequest,true)});
   window.addEventListener('popstate',()=>{selection=navigation.resolve(location.search);objectOrigin=history.state?.architectureObjectOrigin||null;renderSelection(true)});canvasSize=measureCanvas();
   window.addEventListener('resize',()=>{splitter.refresh();positionResults();if(openFilter)positionPopup(document.getElementById('schedule-'+openFilter+'-menu'),document.getElementById('schedule-'+openFilter));const next=measureCanvas();
     // 手机地址栏和软键盘只改变高度时，不重置用户缩放或平移。
@@ -593,9 +680,10 @@ export async function startExternalArchitecture(options) {
       || ['sourceCommit','target'].some(field=>data[field]!==bootstrap[field]||manifest[field]!==bootstrap[field])) throw new Error('Architecture build identity mismatch');
     const relationRuntime = data.objectRelationRuntime, manifestRuntime = manifest.objectRelationRuntime;
     if(Boolean(relationRuntime)!==Boolean(manifestRuntime)||relationRuntime&&(relationRuntime.url!=='../'+manifestRuntime.path||relationRuntime.sha256!==manifestRuntime.sha256||relationRuntime.bytes!==manifestRuntime.bytes))throw new Error('Object relation runtime identity mismatch');
+    const reviewStore = createArchitectureReviewStore({ catalog: data.reviewCatalog, registry: data.registry, location, getStorage: () => window.localStorage });
     const loader = createArchitectureAssetLoader({ ...request, DOMParser });
     const navigation = createNavigation(data.model.features, data.views.filter(view => view.aspect === 'schedule'));
-    const app = createViewer({ ...options, data, navigation, loadView: loader.loadView, pinView: loader.pin, ...(relationRuntime?{loadObjectRelationRuntime:options=>loader.loadModule(relationRuntime,options)}:{}) });
+    const app = createViewer({ ...options, data, navigation, reviewStore, loadView: loader.loadView, pinView: loader.pin, ...(relationRuntime?{loadObjectRelationRuntime:options=>loader.loadModule(relationRuntime,options)}:{}) });
     window.architectureViewer = app; await app.ready; return app;
   } catch (error) {
     status.hidden = false; status.textContent = '架构数据加载失败：' + error.message;
@@ -699,7 +787,7 @@ export function renderArchitectureViewer({ model, registry, views, features, gui
   const navigationScript = externalBootstrap ? `const architectureNavigationFactory=(()=>{const infrastructureIds=${JSON.stringify(INFRASTRUCTURE_FEATURES.map(feature => feature.id))};\n${[defaultArchitectureSchedule,resolveArchitectureSelection,architectureUrl,createArchitectureNavigation].map(fn=>fn.toString()).join('\n')}\nreturn createArchitectureNavigation;})();` : navigation.script;
   const dependencies = 'document,location,history,window,requestAnimationFrame,sourceEditor,createSplitter:createArchitectureSplitter,createInteraction:createArchitectureInteraction,createGestures:createArchitectureGestures,createObjectSearch:createArchitectureSearch,createFlow:createArchitectureFlow,createScheduleRenderer:window.createScheduleRenderer';
   const focusScript = [normalizeWorkspaceRoot,normalizeSourceEntry,dependencyKind,computeObjectFocus].map(fn=>fn.toString()).join('\n');
-  const startup = externalBootstrap ? `${focusScript}\n${assetLoaderAssets().script}\n${startExternalArchitecture.toString()}\nwindow.architectureReady=startExternalArchitecture({bootstrap:JSON.parse(document.getElementById("architecture-data").textContent),${dependencies},createNavigation:architectureNavigationFactory,createViewer:(${createArchitectureViewer.toString()})});` : `${focusScript}\nconst architectureViewer=(${createArchitectureViewer.toString()})({data:JSON.parse(document.getElementById("architecture-data").textContent),${dependencies},navigation:architectureNavigation});`;
+  const startup = externalBootstrap ? `${focusScript}\n${assetLoaderAssets().script}\n${[validateReviewCatalog,createArchitectureReviewStore,startExternalArchitecture].map(fn=>fn.toString()).join('\n')}\nwindow.architectureReady=startExternalArchitecture({bootstrap:JSON.parse(document.getElementById("architecture-data").textContent),${dependencies},createNavigation:architectureNavigationFactory,createViewer:(${createArchitectureViewer.toString()})});` : `${focusScript}\nconst architectureViewer=(${createArchitectureViewer.toString()})({data:JSON.parse(document.getElementById("architecture-data").textContent),${dependencies},navigation:architectureNavigation});`;
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect width='10' height='10' rx='2' fill='%232563EB'/%3E%3C/svg%3E"><title>${escape(projectName)} · ECS 架构</title><style>
 ${architectureShellStyle}
 ${relations.style}

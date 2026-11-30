@@ -8,6 +8,7 @@ import { sourceFingerprint } from './debugdump-input.mjs';
 import { scheduleNodeKind } from './schedule-graph.mjs';
 import { visitNdjson } from './stream-files.mjs';
 import { createVisualEdgeGroups, isVisibleRelation } from './architecture-visual-edges.mjs';
+import { validateReviewCatalog } from './architecture-review-catalog.mjs';
 
 export const ANALYSIS_MODEL = 'tmp/ecs-architecture/compiler/model.json';
 export const SOURCE_ROLE_LABELS = Object.freeze({
@@ -264,6 +265,7 @@ export function validateCompilerModel(model, { workspace, checkSources = true, m
     }
     registry.set(object.id, object);
   }
+  if (model.reviewCatalog !== undefined) validateReviewCatalog(model.reviewCatalog, Object.fromEntries(registry));
   for (const relation of model.relations) {
     requireCondition(typeof relation.id === 'string' && relation.id && !relations.has(relation.id), 'Duplicate compiler relation identity: ' + relation.id);
     requireCondition(registry.has(relation.from) && registry.has(relation.to), 'Dangling compiler relationship: ' + relation.id);

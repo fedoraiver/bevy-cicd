@@ -15,7 +15,9 @@ function dependencyNotices(inputs) {
       if (fs.existsSync(filename)) {
         const metadata = JSON.parse(fs.readFileSync(filename, 'utf8'));
         if (!metadata.name) { folder = path.dirname(folder); continue; }
-        const licenses = fs.readdirSync(folder).filter(name => /^(?:licen[cs]e|copying|notice)(?:[.-].*)?$/i.test(name) && fs.statSync(path.join(folder, name)).isFile());
+        const licenses = fs.readdirSync(folder)
+          .filter(name => /^(?:licen[cs]e|copying|notice)(?:[.-].*)?$/i.test(name) && fs.statSync(path.join(folder, name)).isFile())
+          .sort();
         packages.set(metadata.name + '@' + metadata.version, metadata.name + ' ' + metadata.version + '\nSource: ' + (metadata.repository?.url || metadata.repository || metadata.homepage || '')
           + '\nLicense: ' + JSON.stringify(metadata.license || '') + '\n' + licenses.map(name => fs.readFileSync(path.join(folder, name), 'utf8')).join('\n'));
         break;
