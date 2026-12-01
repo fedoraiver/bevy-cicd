@@ -289,7 +289,7 @@ function architectureDetails(registry, workspace = 'D:/demo', clipboard) {
   const definitions = script.split(/\r?\n/).filter(line =>
     /^\s*const (safe|canonical)=/.test(line)).join('\n')
     + '\n' + script.slice(script.indexOf('function list('), script.indexOf('function guide('))
-    + '\n' + script.slice(script.indexOf('function showDetail('), script.indexOf('function releaseDiagramFocus('));
+    + '\n' + script.slice(script.indexOf('function refreshReviewDetail('), script.indexOf('function releaseDiagramFocus('));
   const document = testDocument(html), details = document.getElementById('details');
   const location = new URL('https://example.test/docs/diagrams/ecs-architecture.html');
   if (workspace !== null) location.searchParams.set('workspace', workspace);
@@ -299,7 +299,7 @@ function architectureDetails(registry, workspace = 'D:/demo', clipboard) {
     history: { replaceState: (_, __, url) => { location.href = url; } },
     setTimeout: () => 1, clearTimeout() {},
     view: { objectId: 'data', nodes: Object.keys(registry).map(id => ({ id })) }, DATA: { registry },
-    visibleNode: id => id,
+    visibleNode: id => id, reviewStore: undefined,
     guide() {}, objectView: () => ({}),
   });
   const editorScript = scriptsIn(html).find(item => item.script.startsWith('const sourceEditor ='))?.script;
