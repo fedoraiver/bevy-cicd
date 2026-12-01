@@ -1010,6 +1010,94 @@ impl Callbacks for Extractor {
     }
 }
 
+#[test]
+fn command_hierarchy_tracks_native_spawners_through_helpers_and_observers() {
+    struct HierarchyExtractor {
+        workspace: String,
+        checked: bool,
+    }
+    impl Callbacks for HierarchyExtractor {
+        fn after_analysis<'tcx>(
+            &mut self,
+            _: &interface::Compiler,
+            tcx: TyCtxt<'tcx>,
+        ) -> Compilation {
+            use analysis_compiler::entity::{analysis::structures, mir_value::EntityStructure};
+            fn prove(entity: &EntityStructure<'_>, expected: &str) {
+                assert!(
+                    entity
+                        .name_candidates
+                        .iter()
+                        .any(|name| name.value.as_deref() == Some(expected)),
+                    "Missing {expected}: {:?}",
+                    entity.name_candidates
+                );
+            }
+            let roots = structures(tcx, Some(&self.workspace)).unwrap();
+            assert_eq!(
+                roots.len(),
+                2,
+                "Child spawns should not be independent roots"
+            );
+            let [menu, independent] = roots.as_slice() else {
+                unreachable!()
+            };
+            prove(&independent.structure, "Independent root");
+            assert!(independent.structure.children.is_empty());
+            prove(&menu.structure, "Pause menu");
+            let [panel] = menu.structure.children.as_slice() else {
+                panic!("Pause menu must have one panel")
+            };
+            prove(panel, "Pause menu panel");
+            let [button] = panel.children.as_slice() else {
+                panic!("Panel must have one button")
+            };
+            prove(button, "Resume button");
+            let [label] = button.children.as_slice() else {
+                panic!("Observe must preserve the button handle")
+            };
+            prove(label, "Resume label");
+            for child in [panel, button, label] {
+                assert!(
+                    child.span.is_some(),
+                    "Each child needs its own creation span"
+                );
+            }
+            self.checked = true;
+            Compilation::Stop
+        }
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tmp/rustc-analysis/fixtures/command-hierarchy");
+    fs::create_dir_all(&root).unwrap();
+    let source = root.join("lib.rs");
+    fs::write(&source, include_bytes!("fixtures/command_hierarchy.rs")).unwrap();
+    let compiler = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .unwrap();
+    assert!(compiler.status.success());
+    let sysroot = String::from_utf8(compiler.stdout).unwrap();
+    let arguments = vec![
+        "rustc".into(),
+        source.to_string_lossy().into_owned(),
+        "--crate-name=bevy_ecs".into(),
+        "--crate-type=lib".into(),
+        "--edition=2024".into(),
+        "--sysroot".into(),
+        sysroot.trim().into(),
+        "--out-dir".into(),
+        root.to_string_lossy().into_owned(),
+        "-Zmir-opt-level=0".into(),
+    ];
+    let mut extractor = HierarchyExtractor {
+        workspace: root.to_string_lossy().into_owned(),
+        checked: false,
+    };
+    rustc_driver::compiler_entrypoint(&arguments, &mut extractor);
+    assert!(extractor.checked);
+}
+
 fn facts() -> &'static UnitFacts {
     static FACTS: OnceLock<UnitFacts> = OnceLock::new();
     FACTS.get_or_init(|| {

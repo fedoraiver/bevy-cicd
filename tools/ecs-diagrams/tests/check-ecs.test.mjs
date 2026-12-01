@@ -73,6 +73,20 @@ test('independent object checks reject Component geometry for Entity and System 
   }
 });
 
+test('independent object checks reject nonincident child edges reached only by a plain reference', () => {
+  const objects = [{ id: 'system', kind: 'System' }, { id: 'root', kind: 'Entity' }, { id: 'child', kind: 'Entity' }]
+    .map(object => ({ ...object, viewId: 'object-' + object.id, feature: 'fixture' }));
+  const create = { id: 'creation', from: 'system', to: 'root', factKind: 'create', kind: 'write', evidence: 'assembly' };
+  const child = { id: 'descendant', from: 'root', to: 'child', kind: 'relationship', evidence: 'assembly', label: '子实体' };
+  const views = objects.map(object => ({ id: object.viewId, objectId: object.id, centerNodeId: object.id,
+    feature: object.feature, aspect: 'object', links: object.kind === 'System' ? [create, child] : [child],
+    nodes: (object.kind === 'System' ? objects : objects.slice(1)).map(({ id }) => ({ id, role: 'internal' })) }));
+  const catalog = { objects, graphFor: id => views.find(view => view.objectId === id) };
+  assert.equal(checkObjectViews(views, catalog), 3);
+  views[0].links[0] = { id: 'reference', from: 'system', to: 'root', kind: 'reference' };
+  assert.throws(() => checkObjectViews(views, catalog), /nonincident link outside the created hierarchy/);
+});
+
 const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;');
 const port = (box, side, slot = 1, count = 1) => ({ box, side, slot, count });
 const box = (id, x, y, width = 100, height = 90, container = false) =>

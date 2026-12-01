@@ -21,13 +21,14 @@ pub fn creation_name(name: &str) -> bool {
     )
 }
 
-pub fn creation_roots(tcx: TyCtxt<'_>) -> HashSet<DefId> {
+pub fn creation_roots(tcx: TyCtxt<'_>, include_hierarchy: bool) -> HashSet<DefId> {
     struct Index<'a, 'tcx> {
         tcx: TyCtxt<'tcx>,
         owner: DefId,
         callers: &'a mut HashMap<DefId, HashSet<DefId>>,
         creators: &'a mut HashSet<DefId>,
         visited: &'a mut HashSet<DefId>,
+        include_hierarchy: bool,
     }
     impl<'tcx> Visitor<'tcx> for Index<'_, 'tcx> {
         fn visit_operand(&mut self, operand: &mir::Operand<'tcx>, location: mir::Location) {
@@ -37,11 +38,10 @@ pub fn creation_roots(tcx: TyCtxt<'_>) -> HashSet<DefId> {
                     if matches!(
                         self.tcx.crate_name(callee.krate).as_str(),
                         "bevy_ecs" | "bevy_scene"
-                    ) && self
-                        .tcx
-                        .opt_item_name(*callee)
-                        .is_some_and(|name| creation_name(name.as_str()))
-                    {
+                    ) && self.tcx.opt_item_name(*callee).is_some_and(|name| {
+                        creation_name(name.as_str())
+                            || self.include_hierarchy && name.as_str() == "with_child"
+                    }) {
                         self.creators.insert(self.owner);
                     }
                 }
@@ -70,6 +70,7 @@ pub fn creation_roots(tcx: TyCtxt<'_>) -> HashSet<DefId> {
                     callers: self.callers,
                     creators: self.creators,
                     visited: self.visited,
+                    include_hierarchy: self.include_hierarchy,
                 }
                 .visit_body(self.tcx.optimized_mir(callee));
             }
@@ -98,6 +99,7 @@ pub fn creation_roots(tcx: TyCtxt<'_>) -> HashSet<DefId> {
                 callers: &mut callers,
                 creators: &mut creators,
                 visited: &mut visited,
+                include_hierarchy,
             }
             .visit_body(tcx.optimized_mir(id));
         }

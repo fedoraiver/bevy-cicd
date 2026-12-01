@@ -7,6 +7,7 @@ import { DEBUGDUMP_MANIFEST, readDebugdump, sha256 } from './debugdump-input.mjs
 import { parseDebugdump } from './debugdump.mjs';
 import { pathsForRepository } from './paths.mjs';
 import { readCompilerModel, createCompilerObjectCatalog, compilerSourceResolver, bindCompilerSchedules } from './rustc-model.mjs';
+import { showsEntityCreationHierarchy } from './architecture-visual-edges.mjs';
 
 // DOT 相同不证明注册快照来自同一构建；先绑定原始运行时字节，再核对其导出清单。
 function checkRuntimeSnapshot(analysis, dump, directory) {
@@ -41,10 +42,14 @@ export async function prepareArchitecture({ workspace, debugdumpDirectory } = {}
   const objects = createCompilerObjectCatalog(analysis, registry);
   const pluginGroups = { catalog: analysis.schedulePluginCatalog || [], views: schedules.views };
   for (const view of schedules.views) view.schedulePluginGroups = analysis.schedulePluginGroups?.[view.id] || [];
+  function objectSummary(kind) {
+    if (['Plugin', 'PluginGroup'].includes(kind)) return '插件单卡；完整关系保存在对象目录中。';
+    if (kind === 'Entity') return '实体创建模板与直接关联的非组件对象。';
+    if (showsEntityCreationHierarchy(kind)) return '当前对象、直接关联对象与已确认的实体创建层级。';
+    return '当前对象及全部直接关联对象。';
+  }
   const views = objects.objects.map(object => renderGraphView({ id: object.viewId, feature: object.feature, aspect: 'object',
-    label: registry[object.id].name + ' · 对象关系', summary: ['Plugin', 'PluginGroup'].includes(object.kind)
-      ? '插件单卡；完整关系保存在对象目录中。' : object.kind === 'Entity'
-        ? '实体创建模板与直接关联的非组件对象。' : '当前对象及全部直接关联对象。',
+    label: registry[object.id].name + ' · 对象关系', summary: objectSummary(object.kind),
     objectId: object.id, centerNodeId: object.id,
   }, objects.graphFor(object.id), registry, features));
   const components = { types: analysis.objects.filter(object => object.kind === 'Component'), typeByProjectionId: {}, accesses: [] };

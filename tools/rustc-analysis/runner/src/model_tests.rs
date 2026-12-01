@@ -2447,7 +2447,7 @@ fn structure_alternatives_preserve_group_boundaries_sources_and_real_children() 
             unit.entities.push(EntityTemplate {
                 id: child.into(),
                 creator: "callable".into(),
-                source: source.clone(),
+                source: Some(extra_source.clone()),
                 components: vec![component.into()],
                 alternative_context: vec![group.into()],
                 possible: true,
@@ -2509,14 +2509,17 @@ fn structure_alternatives_preserve_group_boundaries_sources_and_real_children() 
                 .any(|entry| entry["line"] == 2
                     && !entry["expansions"].as_array().unwrap().is_empty())
         );
-        assert!(
-            relations
-                .iter()
-                .any(|relation| relation["from"] == candidate["id"]
+        let relationship = relations
+            .iter()
+            .find(|relation| {
+                relation["from"] == candidate["id"]
                     && relation["to"] == child["id"]
                     && relation["kind"] == "relationship"
-                    && relation["possible"] == true)
-        );
+            })
+            .unwrap();
+        assert_eq!(relationship["possible"], true);
+        assert_eq!(relationship["sourceEntries"][0]["role"], "create");
+        assert_eq!(relationship["sourceEntries"][0]["line"], 2);
         let contains: Vec<_> = relations
             .iter()
             .filter(|relation| {

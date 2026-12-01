@@ -244,6 +244,45 @@ test('one-hop presentation keeps full facts while hiding Entity and System compo
   assert.deepEqual(viewerModel(model).entities, [{ id: 'template-root', canonical_entity: 'template-root', components: [{ id: 'type-component' }] }]);
 });
 
+test('a System object graph shows only the proved descendants of its created Entity templates', t => {
+  const { model, object } = fixture(t), system = 'registration-1', root = 'template-root';
+  model.objects.find(record => record.id === root).name = 'Pause menu';
+  model.objects.push({ ...object('panel', 'Entity'), name: 'Pause menu panel' }, object('button', 'Entity'),
+    object('other-root', 'Entity'), object('other-child', 'Entity'), object('foreign-parent', 'Entity'));
+  const sourceEntries = [{ path: 'src/main.rs', line: 1, role: 'assembly' }];
+  const child = (id, from, to) => ({ id, from, to, kind: 'relationship', evidence: 'assembly', label: '子实体', sourceEntries });
+  model.relations.push({ id: 'create-menu', from: system, to: root, kind: 'create', evidence: 'assembly', sourceEntries },
+    child('menu-panel', root, 'panel'), child('panel-button', 'panel', 'button'), child('other-branch', 'other-root', 'other-child'),
+    child('incoming-child', 'foreign-parent', 'panel'),
+    { id: 'plain-reference', from: system, to: 'other-root', kind: 'reference', sourceEntries },
+    { id: 'other-relationship', from: 'button', to: 'other-child', kind: 'relationship', label: 'HeldBy', sourceEntries });
+  const original = structuredClone(model), registry = Object.fromEntries(model.objects.map(record => [record.id, record]));
+  const catalog = createCompilerObjectCatalog(model, registry), graph = catalog.graphFor(system);
+  assert.deepEqual(graph.links.map(link => link.id), ['install', 'entity-reference', 'create-menu', 'plain-reference', 'menu-panel', 'panel-button']);
+  assert.deepEqual(graph.nodes.map(node => node.id), [system, 'decl-plugin', root, 'other-root', 'panel', 'button']);
+  assert.deepEqual(catalog.graphFor(root).links.map(link => link.id), ['entity-reference', 'create-menu', 'menu-panel']);
+  assert.deepEqual(catalog.graphFor('panel').links.map(link => link.id), ['menu-panel', 'panel-button', 'incoming-child']);
+
+  const views = catalog.objects.map(object => renderGraphView({ id: object.viewId, objectId: object.id, centerNodeId: object.id,
+    feature: object.feature, aspect: 'object', label: object.id, summary: '对象关系。' }, catalog.graphFor(object.id), registry, model.features));
+  assert.equal(checkObjectViews(views, catalog), catalog.objects.length);
+  const systemView = views.find(view => view.objectId === system);
+  const childGroup = systemView.visualEdgeGroups.find(group => group.forwardIds.includes('menu-panel'));
+  assert.deepEqual([childGroup.from, childGroup.to, childGroup.displayLabel], [root, 'panel', 'Bevy关系 · 子实体']);
+  const selected = projectObjectRelation(systemView, childGroup.id);
+  assert.deepEqual(selected.nodes.map(node => node.id), [root, 'panel']);
+  assert.equal(selected.centerNodeId, root);
+  assert.deepEqual(selected.links, [child('menu-panel', root, 'panel')]);
+  for (const kind of ['System group', 'Observer']) {
+    const objects = model.objects.map(record => record.id === system ? { ...record, kind } : record);
+    const withKind = createCompilerObjectCatalog({ ...model, objects }), related = withKind.graphFor(system);
+    assert.ok(related.links.some(link => link.id === 'panel-button'), kind);
+    assert.ok(related.links.some(link => link.id === 'read'), kind);
+    assert.deepEqual(withKind.graphFor(system), related, kind);
+  }
+  assert.deepEqual(model, original);
+});
+
 test('System filtering uses the projected kind while Observers and Component reverse lookup retain their facts', t => {
   const { model, object } = fixture(t);
   model.objects.push(object('observer', 'Observer'), { ...object('resource', 'Resource'), typeIdentity: { roles: ['Resource', 'Component'] } });

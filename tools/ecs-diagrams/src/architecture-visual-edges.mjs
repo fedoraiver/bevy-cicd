@@ -9,6 +9,14 @@ export function isVisibleRelation(link) {
   return relationKind(link) !== 'modify';
 }
 
+export function isAssemblyChildRelation(link) {
+  return link.kind === 'relationship' && link.evidence === 'assembly' && link.label === '子实体';
+}
+
+export function showsEntityCreationHierarchy(kind) {
+  return ['System', 'System group', 'Observer'].includes(kind);
+}
+
 export function visualEdgesOf(view) {
   return view.visualEdgeGroups ?? view.links ?? [];
 }

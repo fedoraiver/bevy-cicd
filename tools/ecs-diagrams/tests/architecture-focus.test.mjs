@@ -30,6 +30,17 @@ test('node focus includes direct incoming and outgoing edges without traversing 
     expected(['a'], ['d', 'e'], ['ab', 'ca'], ['bd', 'bc', 'de']));
 });
 
+test('System center focus keeps its projected child hierarchy visible without expanding ordinary edges', () => {
+  const parentChild = edge('spawn-child', 'parent', 'child', { kind: 'relationship', evidence: 'assembly', label: '子实体' });
+  const view = { ...viewOf(['system', 'parent', 'child', 'outside'], [edge('create', 'system', 'parent'), parentChild, edge('reference', 'child', 'outside')]),
+    centerNodeId: 'system' };
+  view.visualEdgeGroups = view.links.map(link => edge('visual-' + link.id, link.from, link.to, { forwardIds: [link.id] }));
+  assert.deepEqual(values(computeObjectFocus(view, { kind: 'node', id: 'system' })),
+    expected(['system'], ['outside'], ['visual-create', 'visual-spawn-child'], ['visual-reference']));
+  assert.deepEqual(values(computeObjectFocus(view, { kind: 'node', id: 'parent' })),
+    expected(['parent'], ['outside'], ['visual-create', 'visual-spawn-child'], ['visual-reference']));
+});
+
 test('edge focus selects exactly that edge and its endpoints while parallel and reverse edges stay dim', () => {
   const view = viewOf(['a', 'b', 'c'], [edge('ab', 'a', 'b'), edge('parallel', 'a', 'b'), edge('reverse', 'b', 'a'), edge('bc', 'b', 'c')]);
   assert.deepEqual(values(computeObjectFocus(view, { kind: 'edge', id: 'ab' })),
