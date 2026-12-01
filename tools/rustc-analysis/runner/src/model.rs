@@ -2095,6 +2095,10 @@ pub fn build(facts: &Path, runtime: &Path, output: &Path) -> Result<()> {
         })
         .cloned()
         .collect();
+    let entity_creations: BTreeMap<_, _> = entities
+        .iter()
+        .map(|entity| (&entity.id, &entity.source))
+        .collect();
     for entity in &entities {
         let id = identifier("entity", &entity.id);
         let mut sources = model.source(&entity.source, "create");
@@ -2237,13 +2241,17 @@ pub fn build(facts: &Path, runtime: &Path, output: &Path) -> Result<()> {
             }
         }
         for child in &entity.children {
+            let sources = entity_creations
+                .get(child)
+                .map(|source| model.source(source, "create"))
+                .unwrap_or_default();
             let child = identifier("entity", child);
             model.link(
                 &id,
                 &child,
                 "relationship",
                 "子实体",
-                vec![],
+                sources,
                 json!({"evidence":"assembly","possible":entity.possible,"alternativeGroup":entity.alternative_group,"alternativeContext":entity.alternative_context}),
             );
         }

@@ -57,6 +57,7 @@ pub struct StructuralCreation<'tcx> {
     pub creator: Instance<'tcx>,
     pub span: Span,
     pub structure: EntityStructure<'tcx>,
+    pub parent: Option<usize>,
 }
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct CallKey<'tcx> {
@@ -151,7 +152,7 @@ fn analyze<'tcx>(
         .map(normalized)
         .transpose()?
         .map(PathBuf::from);
-    engine.roots = crate::entity::call_graph::creation_roots(tcx);
+    engine.roots = crate::entity::call_graph::creation_roots(tcx, collect_structure);
     let owners: Vec<_> = tcx.hir_body_owners().collect();
     for owner in owners {
         let id = owner.to_def_id();
@@ -163,6 +164,14 @@ fn analyze<'tcx>(
         }
         let instance = Instance::mono(tcx, id);
         let body = tcx.instance_mir(instance.def);
+        if collect_structure
+            && body.args_iter().any(|local| {
+                engine.child_spawner_type(engine.instantiate(instance, body.local_decls[local].ty))
+            })
+        {
+            // 子生成器由真实父实体的回调创建。独立调用此函数会丢掉其父实体。
+            continue;
+        }
         let mut memory = Memory::default();
         let arguments = body
             .args_iter()
@@ -176,7 +185,36 @@ fn analyze<'tcx>(
             .collect();
         engine.call(instance, arguments, memory, tcx.def_span(id))?;
     }
-    Ok((engine.report, engine.structural_creations))
+    Ok((engine.report, nest_creations(engine.structural_creations)))
+}
+
+fn nest_creations(mut creations: Vec<StructuralCreation<'_>>) -> Vec<StructuralCreation<'_>> {
+    let mut roots = vec![];
+    let mut children = HashMap::<usize, Vec<EntityStructure<'_>>>::new();
+    while let Some(mut creation) = creations.pop() {
+        if let Some(spawned) = children.remove(&creations.len()) {
+            for child in spawned.into_iter().rev() {
+                if let Some(existing) = creation
+                    .structure
+                    .children
+                    .iter_mut()
+                    .find(|existing| existing.same_shape(&child))
+                {
+                    existing.merge_name_candidates(&child);
+                } else {
+                    creation.structure.children.push(child);
+                }
+            }
+        }
+        if let Some(parent) = creation.parent {
+            creation.structure.span = Some(creation.span);
+            children.entry(parent).or_default().push(creation.structure);
+        } else {
+            roots.push(creation);
+        }
+    }
+    roots.reverse();
+    roots
 }
 
 impl<'tcx> Engine<'tcx> {
@@ -893,7 +931,7 @@ impl<'tcx> Engine<'tcx> {
                 .output()
         }
     }
-    fn callbacks(
+    pub(super) fn callbacks(
         &mut self,
         values: &[Datum<'tcx>],
         memory: &Memory<'tcx>,

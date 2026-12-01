@@ -1,4 +1,6 @@
-// 高密度呈现只投影既有一跳关系；完整目录与编译器证据不随搜索或选择改变。
+// 高密度呈现只投影完整对象图已有的关系，保留编译器证据。
+import { isAssemblyChildRelation } from './architecture-visual-edges.mjs';
+
 export const DENSE_OBJECT_RELATION_THRESHOLD = 64;
 
 export function displayEdgesOf(view) {
@@ -58,7 +60,11 @@ export function projectObjectRelation(fullView, relationId) {
   const endpoints = new Set([group.displayFrom ?? group.from, group.displayTo ?? group.to]);
   const nodes = fullView.nodes.filter(node => endpoints.has(node.id));
   if (nodes.length !== endpoints.size || new Set(nodes.map(node => node.id)).size !== endpoints.size) throw new Error('Object relation display endpoint is missing');
-  const centerNodeId = fullView.centerNodeId || fullView.objectId;
-  if (!endpoints.has(centerNodeId)) throw new Error('Object relation is not incident to its center');
+  let centerNodeId = fullView.centerNodeId || fullView.objectId;
+  if (!endpoints.has(centerNodeId)) {
+    if (!links.every(isAssemblyChildRelation)) throw new Error('Object relation is not incident to its center');
+    // 单关系图仅绘制两个真实端点，使用父实体作为这张子图的布局中心。
+    centerNodeId = group.displayFrom ?? group.from;
+  }
   return { centerNodeId, nodes, links, ...(fullView.visualEdgeGroups ? { visualEdgeGroups: [group] } : {}) };
 }

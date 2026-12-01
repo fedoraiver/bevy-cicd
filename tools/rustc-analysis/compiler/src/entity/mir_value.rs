@@ -211,6 +211,8 @@ pub enum Kind<'tcx> {
     Scalar(u128),
     Text(String),
     Name(Option<String>),
+    EntityHandle(usize),
+    ChildSpawner(usize),
     Aggregate {
         fields: Vec<Datum<'tcx>>,
         variant: usize,

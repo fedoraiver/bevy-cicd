@@ -26,7 +26,7 @@ import { SCHEDULE_LEGEND_LABELS } from './schedule-legend.mjs';
 import { artifactFile, pathsForRepository, repositoryRoot } from './paths.mjs';
 import { readArchitectureData, embeddedArchitectureBootstrap } from './architecture-artifacts.mjs';
 import { validateArchitectureSvg } from './architecture-asset-loader.mjs';
-import { createVisualEdgeGroups, visualEdgesOf } from './architecture-visual-edges.mjs';
+import { createVisualEdgeGroups, isAssemblyChildRelation, relationKind, showsEntityCreationHierarchy, visualEdgesOf } from './architecture-visual-edges.mjs';
 
 const legacyAspects = ['systems', 'data', 'events'];
 const linkKinds = new Set(['order', 'read', 'write', 'trigger', 'transition', 'reference', 'relationship', 'registration', 'dependency']);
@@ -541,7 +541,7 @@ const placementNodeIds = nodes => nodes.map(node => typeof node === 'string' ? n
 const observerBranchKey = ({ id, nodes, anchorSourceIds }) => ({ id, nodes: placementNodeIds(nodes), anchorSourceIds });
 const visualPlacementKey = groups => groups.map(({ id, nodes, visualAttachments = [] }) => ({ id, nodes: placementNodeIds(nodes), visualAttachments: placementNodeIds(visualAttachments) }));
 
-/** 对象图只展开中心的一跳，按函数身份汇集展示卡片，并保留原始节点成员与关系证据。 */
+/** 对象图核对直接关系与系统创建的实体层级，保留原始节点成员和关系证据。 */
 export function checkObjectViews(views, catalog) {
   requireCondition(Array.isArray(views), 'Invalid architecture view list');
   requireCondition(Array.isArray(catalog.objects), 'Missing object catalog');
@@ -579,9 +579,26 @@ export function checkObjectViews(views, catalog) {
     const actual = new Map(view.links.map(link => [link.id, link]));
     requireCondition(actual.size === view.links.length && actual.size === graph.links.length
       && graph.links.every(link => actual.has(link.id)), `Object view incident-link coverage mismatch: ${view.id}`);
+    const hierarchy = new Set();
+    if (showsEntityCreationHierarchy(object.kind)) {
+      const isEntity = id => objects.get(id)?.kind === 'Entity';
+      const roots = view.links.filter(link => link.from === object.id && relationKind(link) === 'create'
+        && link.evidence === 'assembly' && isEntity(link.to)).map(link => link.to);
+      const children = Map.groupBy(view.links.filter(link => isAssemblyChildRelation(link) && isEntity(link.from) && isEntity(link.to)), link => link.from);
+      const visited = new Set();
+      while (roots.length) {
+        const parent = roots.pop();
+        if (visited.has(parent)) continue;
+        visited.add(parent);
+        for (const link of children.get(parent) || []) {
+          hierarchy.add(link.id);
+          roots.push(link.to);
+        }
+      }
+    }
     for (const expected of graph.links) {
       const link = actual.get(expected.id);
-      requireCondition(link.from === object.id || link.to === object.id, `Object view contains a nonincident link: ${view.id}/${link.id}`);
+      requireCondition(link.from === object.id || link.to === object.id || hierarchy.has(link.id), `Object view contains a nonincident link outside the created hierarchy: ${view.id}/${link.id}`);
       const fields = Object.keys(expected).filter(key => !['sourceEntries', 'sourceGaps'].includes(key));
       requireCondition(fields.every(key => isDeepStrictEqual(link[key], expected[key])), `Object view relation metadata mismatch: ${view.id}/${link.id}`);
       requireCondition((expected.sourceGaps || []).every(gap => link.sourceGaps?.includes(gap)), `Object view relation evidence gap was removed: ${view.id}/${link.id}`);

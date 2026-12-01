@@ -330,7 +330,12 @@ impl<'tcx> Engine<'tcx> {
         }
     }
 
-    fn record_structure(&mut self, mut structure: EntityStructure<'tcx>, span: Span) {
+    fn record_structure(
+        &mut self,
+        mut structure: EntityStructure<'tcx>,
+        span: Span,
+        parent: Option<usize>,
+    ) -> Option<usize> {
         if self.collect_structure
             && let Some(creator) = self.instances.iter().rev().nth(1).copied()
         {
@@ -339,12 +344,135 @@ impl<'tcx> Engine<'tcx> {
                     .name_candidates
                     .push(EntityNameCandidate::unresolved("创建时未确认 Name。"));
             }
+            let id = self.structural_creations.len();
             self.structural_creations
                 .push(crate::entity::analysis::StructuralCreation {
                     creator,
                     span,
                     structure,
+                    parent,
                 });
+            return Some(id);
+        }
+        None
+    }
+
+    fn bevy_type_path(&self, ty: Ty<'tcx>) -> Option<String> {
+        let ty::Adt(definition, _) = ty.peel_refs().kind() else {
+            return None;
+        };
+        (self.tcx.crate_name(definition.did().krate).as_str() == "bevy_ecs").then(|| {
+            format!(
+                "bevy_ecs{}",
+                self.tcx
+                    .def_path(definition.did())
+                    .to_string_no_crate_verbose()
+            )
+        })
+    }
+
+    fn entity_handle_type(&self, ty: Ty<'tcx>) -> bool {
+        matches!(
+            self.bevy_type_path(ty).as_deref(),
+            Some(
+                "bevy_ecs::system::commands::EntityCommands"
+                    | "bevy_ecs::world::entity_access::world_mut::EntityWorldMut"
+            )
+        )
+    }
+
+    pub(super) fn child_spawner_type(&self, ty: Ty<'tcx>) -> bool {
+        let ty::Adt(_, args) = ty.peel_refs().kind() else {
+            return false;
+        };
+        matches!(
+            self.bevy_type_path(ty).as_deref(),
+            Some(
+                "bevy_ecs::relationship::related_methods::RelatedSpawner"
+                    | "bevy_ecs::relationship::related_methods::RelatedSpawnerCommands"
+            )
+        ) && args
+            .types()
+            .next()
+            .and_then(|relation| self.bevy_type_path(relation))
+            .as_deref()
+            == Some("bevy_ecs::hierarchy::ChildOf")
+    }
+
+    fn bundle_creation(
+        &mut self,
+        bundle: &Datum<'tcx>,
+        memory: &mut Memory<'tcx>,
+    ) -> Result<(NameEvidence, EntityStructure<'tcx>)> {
+        let proof = self.bundle(bundle, memory)?;
+        let mut structure = self.bundle_structure(bundle.ty)?;
+        structure.name_candidates = self.bundle_names(bundle, memory)?.candidates();
+        Ok((proof, structure))
+    }
+
+    fn hierarchy_call(
+        &mut self,
+        name: &str,
+        arguments: &[Datum<'tcx>],
+        memory: &mut Memory<'tcx>,
+        span: Span,
+    ) -> Result<Option<Vec<Outcome<'tcx>>>> {
+        let [receiver, input, ..] = arguments else {
+            return Ok(None);
+        };
+        let Kind::EntityHandle(parent) = memory.dereference(receiver).kind else {
+            return Ok(None);
+        };
+        if !self.entity_handle_type(receiver.ty) {
+            return Ok(None);
+        }
+        match name {
+            "observe" => {
+                self.callbacks(&arguments[1..], memory, span)?;
+                self.done(memory, receiver.clone())
+            }
+            "with_child" => {
+                let mut child = self.bundle_structure(input.ty)?;
+                child.name_candidates = self.bundle_names(input, memory)?.candidates();
+                self.record_structure(child, span, Some(parent));
+                self.done(memory, receiver.clone())
+            }
+            "with_children" => {
+                let callback = memory.dereference(input);
+                let (instance, skip) = match callback.kind {
+                    Kind::Closure(id, args, _) => (Instance::new_raw(id, args), 1),
+                    Kind::Function(id, args) => {
+                        let Some(instance) = self.resolve(id, args)? else {
+                            return Ok(None);
+                        };
+                        (instance, 0)
+                    }
+                    _ => return Ok(None),
+                };
+                if !self.tcx.is_mir_available(instance.def_id()) {
+                    return Ok(None);
+                }
+                let body = self.tcx.instance_mir(instance.def);
+                let Some(parameter) = body.args_iter().nth(skip) else {
+                    return Ok(None);
+                };
+                let ty = self.instantiate(instance, body.local_decls[parameter].ty);
+                let ty::Ref(_, inner, _) = ty.kind() else {
+                    return Ok(None);
+                };
+                if !self.child_spawner_type(*inner) {
+                    return Ok(None);
+                }
+                let address = memory.allocate(Datum::new(*inner, Kind::ChildSpawner(parent)));
+                let spawner = Datum::new(ty, Kind::Ref(address));
+                let mut outcomes =
+                    self.invoke(input.clone(), vec![spawner], memory.clone(), span)?;
+                for outcome in &mut outcomes {
+                    outcome.value = receiver.clone();
+                }
+                Ok(Some(outcomes))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -434,6 +562,13 @@ impl<'tcx> Engine<'tcx> {
             .map(|name| name.to_string())
             .unwrap_or_default();
         let krate = self.tcx.crate_name(id.krate).to_string();
+        if self.collect_structure
+            && krate == "bevy_ecs"
+            && matches!(name.as_str(), "with_child" | "with_children" | "observe")
+            && let Some(outcomes) = self.hierarchy_call(&name, arguments, memory, span)?
+        {
+            return Ok(Some(outcomes));
+        }
         let values: Vec<_> = arguments
             .iter()
             .map(|value| memory.dereference(value))
@@ -485,6 +620,11 @@ impl<'tcx> Engine<'tcx> {
                     | "queue_spawn_scene_list"
             )
         {
+            let parent = values.first().and_then(|receiver| match receiver.kind {
+                Kind::ChildSpawner(id) if self.child_spawner_type(receiver.ty) => Some(id),
+                _ => None,
+            });
+            let mut creation = None;
             if self
                 .owners
                 .iter()
@@ -510,7 +650,7 @@ impl<'tcx> Engine<'tcx> {
                     }
                     if matches!(name.as_str(), "spawn_empty" | "spawn_empty_at") {
                         self.record_entity(&NameEvidence::Absent, &site, &trace, name.clone());
-                        self.record_structure(EntityStructure::default(), span);
+                        creation = self.record_structure(EntityStructure::default(), span, parent);
                     } else if let Some(input) = input {
                         if name == "spawn_batch" {
                             for (index, value) in self.list_values(input, memory).iter().enumerate()
@@ -519,7 +659,7 @@ impl<'tcx> Engine<'tcx> {
                                 let mut structure = self.bundle_structure(value.ty)?;
                                 structure.name_candidates =
                                     self.bundle_names(value, memory)?.candidates();
-                                self.record_structure(structure, span);
+                                self.record_structure(structure, span, None);
                                 self.record_entity(
                                     &proof,
                                     &site,
@@ -533,7 +673,7 @@ impl<'tcx> Engine<'tcx> {
                         ) {
                             let (proof, structures) = self.scene_list_structured(input, memory)?;
                             for structure in structures {
-                                self.record_structure(structure, span);
+                                self.record_structure(structure, span, None);
                             }
                             self.record_entity(
                                 &NameEvidence::Roots(proof),
@@ -545,20 +685,22 @@ impl<'tcx> Engine<'tcx> {
                             let (proof, structure) = if name.contains("scene") {
                                 self.scene_structured(input, memory)?
                             } else {
-                                (self.bundle(input, memory)?, {
-                                    let mut structure = self.bundle_structure(input.ty)?;
-                                    structure.name_candidates =
-                                        self.bundle_names(input, memory)?.candidates();
-                                    structure
-                                })
+                                self.bundle_creation(input, memory)?
                             };
-                            self.record_structure(structure, span);
+                            creation = self.record_structure(structure, span, parent);
                             self.record_entity(&proof, &site, &trace, name.clone());
                         }
                     }
                 }
             }
-            let value = self.unknown(return_ty, "entity creation result", memory);
+            let value = if let Some(creation) = creation
+                && !return_ty.is_ref()
+                && self.entity_handle_type(return_ty)
+            {
+                Datum::new(return_ty, Kind::EntityHandle(creation))
+            } else {
+                self.unknown(return_ty, "entity creation result", memory)
+            };
             return self.done(memory, value);
         }
         if krate == "bevy_ecs"

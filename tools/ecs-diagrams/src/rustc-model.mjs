@@ -1,4 +1,4 @@
-// 编译器模型是唯一语义输入；这里只检查分发契约并投影可见的一跳图。
+// 编译器模型是唯一语义输入；这里只检查分发契约并投影可见关系。
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -7,7 +7,7 @@ import { NODE_KINDS, nodeKindOf } from './architecture-kinds.mjs';
 import { sourceFingerprint } from './debugdump-input.mjs';
 import { scheduleNodeKind } from './schedule-graph.mjs';
 import { visitNdjson } from './stream-files.mjs';
-import { createVisualEdgeGroups, isVisibleRelation } from './architecture-visual-edges.mjs';
+import { createVisualEdgeGroups, isAssemblyChildRelation, isVisibleRelation, relationKind, showsEntityCreationHierarchy } from './architecture-visual-edges.mjs';
 import { validateReviewCatalog } from './architecture-review-catalog.mjs';
 
 export const ANALYSIS_MODEL = 'tmp/ecs-architecture/compiler/model.json';
@@ -311,6 +311,8 @@ export function createCompilerObjectCatalog(model, inputRegistry) {
   const objectById = Object.fromEntries(objects.map(object => [object.id, object]));
   const links = model.relations.filter(link => isVisibleRelation(link)
     && NODE_KINDS[registry[link.from]?.kind]?.visualType && NODE_KINDS[registry[link.to]?.kind]?.visualType).map(presentRelation);
+  const isEntity = id => registry[id]?.kind === 'Entity';
+  const children = Map.groupBy(links.filter(link => isAssemblyChildRelation(link) && isEntity(link.from) && isEntity(link.to)), link => link.from);
   const neighbors = new Map(objects.map(object => [object.id, []]));
   for (const link of links) for (const id of unique([link.from, link.to])) neighbors.get(id)?.push(link);
   const systemFamilies = new Map(model.objects.flatMap(record => {
@@ -321,9 +323,18 @@ export function createCompilerObjectCatalog(model, inputRegistry) {
   function graphFor(id) {
     const object = objectById[id]; requireCondition(object, 'Unknown compiler architecture object: ' + id);
     const incident = neighbors.get(id), selected = ['Plugin', 'PluginGroup'].includes(object.kind) ? [] : ['Entity', 'System'].includes(object.kind)
-      ? incident.filter(link => [link.from, link.to].every(endpoint => registry[endpoint].kind !== 'Component')) : incident;
+      ? incident.filter(link => [link.from, link.to].every(endpoint => registry[endpoint].kind !== 'Component')) : [...incident];
+    if (showsEntityCreationHierarchy(object.kind)) {
+      // 系统图从已确认的创建模板沿父子方向展开，普通引用和组件边仍停在原有范围内。
+      const templates = new Set(selected.filter(link => link.from === id && relationKind(link) === 'create'
+        && link.evidence === 'assembly' && isEntity(link.to)).map(link => link.to));
+      for (const template of templates) for (const link of children.get(template) || []) {
+        selected.push(link);
+        templates.add(link.to);
+      }
+    }
     const ids = unique([id, ...selected.flatMap(link => [link.from, link.to])]);
-    // 当前一跳按具体函数折叠卡片，静态 Observer 来源继续作为成员证据保留。
+    // 按具体函数折叠卡片，静态 Observer 来源继续作为成员证据保留。
     const families = Map.groupBy(ids, endpoint => systemFamilies.has(endpoint) ? 'system:' + systemFamilies.get(endpoint) : 'object:' + endpoint);
     const displayIds = new Map(), members = new Map();
     for (const family of families.values()) {

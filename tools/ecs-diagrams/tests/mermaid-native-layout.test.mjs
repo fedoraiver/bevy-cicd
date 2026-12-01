@@ -54,6 +54,25 @@ test('MenuFocus renders fourteen unique cards and thirteen native paths from twe
   assert.equal(svgElements(result.svg).filter(element => element.tag === 'path' && element.attrs['data-link-id']).length, 13);
 });
 
+test('System creation and nested Entity child edges render with native arrows', { skip: !chromium, timeout: 120000 }, async () => {
+  const feature = 'fixture', center = 'system';
+  const objects = [{ id: center, kind: 'System', name: 'spawn_menu' },
+    ...[['menu', 'Pause menu'], ['panel', 'Pause menu panel'], ['status', 'Reload status'], ['button', 'Resume']]
+      .map(([id, name]) => ({ id, kind: 'Entity', name }))].map(object => ({ ...object, feature }));
+  const relations = [{ id: 'create-menu', from: center, to: 'menu', kind: 'create', label: '创建模板', evidence: 'assembly' },
+    ...[['menu', 'panel'], ['panel', 'status'], ['panel', 'button']].map(([from, to]) => ({ id: from + '-' + to,
+      from, to, kind: 'relationship', label: '子实体', evidence: 'assembly' }))];
+  const registry = Object.fromEntries(objects.map(object => [object.id, object]));
+  const catalog = createCompilerObjectCatalog({ objects, relations }, registry), graph = catalog.graphFor(center);
+  const view = renderGraphView({ id: catalog.objectById[center].viewId, aspect: 'object', objectId: center, centerNodeId: center,
+    label: 'spawn_menu · 对象关系', summary: '实体创建层级。' }, graph, registry, []);
+  const result = await compileFixture(view, graph, 'native-menu-entity-hierarchy', registry);
+  assert.deepEqual(result.links.map(link => link.id), relations.map(link => link.id));
+  const paths = svgElements(result.svg).filter(element => element.tag === 'path' && element.attrs['data-link-id']);
+  assert.equal(paths.length, 4);
+  for (const path of paths) assert.ok(nativeMarkerProperty(path, 'marker-end'));
+});
+
 test('one native bidirectional path retains both canonical accesses and validates both target arrows', { skip: !chromium, timeout: 120000 }, async () => {
   const registry = {
     system: { id: 'system', name: 'update_data', kind: 'System', feature: 'fixture', callableIds: ['callable'], registrations: [{ application: 'main', schedule: 'Update', scope: 'runtime' }] },
