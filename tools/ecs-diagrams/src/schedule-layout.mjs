@@ -139,7 +139,8 @@ export function renderScheduleLayout(viz, input) {
     }
   };
   let svg, routes;
-  for (const minlen of [1, 2, 3, 4]) {
+  // 调整一条边可能让其他端点变近，下一次布局继续处理新出现的净距问题。
+  for (const minlen of [1, 2, 3, 4, 5]) {
     if (minlen > 1) for (const route of routes.filter(route => route.issues.length || route.clearanceIssues.length)) {
       const attributes = graph.edges[route.edgeIndex].attributes;
       attributes.minlen = String(Math.max(Number(attributes.minlen || 1), minlen));
