@@ -60,6 +60,21 @@ test('compound marker constraints repair a wide source cluster within the bounde
   assert.equal([...document.getElementsByTagName('g')].filter(group => group.getAttribute('class') === 'edge').length, initial.length);
 });
 
+test('retries compound edges that still lack clearance after four candidates', async () => {
+  const renderer = await viz;
+  const model = parseScheduleGraph(renderer, `digraph {
+    compound=true; rankdir=LR;
+    subgraph cluster_first { label="First"; a [label="First"]; }
+    subgraph cluster_last { label="Last"; b [label="Last"]; }
+    a->b[constraint=false,dir=forward,ltail=cluster_first,lhead=cluster_last];
+  }`);
+  const { routes } = renderScheduleLayout(renderer, scheduleGraphInput(model, SCHEDULE_THEME));
+  assert.equal(routes.length, 1);
+  assert.ok(valid(routes[0]));
+  assert.ok(routes[0].endpointGap >= 40);
+  assert.ok(routes[0].arrowGaps.head.valid);
+});
+
 test('native forward, backward and both-direction triangles retain and validate their actual arrow ends', async () => {
   const renderer = await viz;
   for (const [direction, sides] of [['forward', ['head']], ['back', ['tail']], ['both', ['head', 'tail']], ['none', []]]) {
@@ -160,10 +175,10 @@ test('two markers in the same container exclude both copies of that container fi
   assert.ok(valid(route));
 });
 
-test('invalid final native geometry fails after four candidates', () => {
+test('invalid final native geometry fails after five candidates', () => {
   let calls = 0;
   const renderer = { render() { calls++; return { status: 'success', errors: [], output: '<svg xmlns="http://www.w3.org/2000/svg"/>' }; } };
   assert.throws(() => renderScheduleLayout(renderer, { nodes: [{ name: 'a' }, { name: 'b' }], edges: [{ tail: 'a', head: 'b', attributes: {} }], subgraphs: [] }), /missing-path/);
-  assert.equal(calls, 4);
+  assert.equal(calls, 5);
   assert.throws(() => inspectScheduleRoutes('<svg xmlns="http://www.w3.org/2000/svg"><g class="edge" id="forged"/></svg>', { edges: [] }), /Unexpected native Schedule edge/);
 });
